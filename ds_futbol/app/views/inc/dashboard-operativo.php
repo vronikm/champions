@@ -7,15 +7,19 @@
 | horarios lleva, cuántos alumnos hay en cada uno y en qué días del mes ya
 | pasó lista.
 |
-| El alcance sale de los datos, no del número de rol:
+| El alcance sale de los datos y los permisos, no del número de rol:
 |   · Si el empleado tiene horarios asignados, ve los suyos.
-|   · Si no tiene ninguno, ve los de las sedes que le hayan asignado. Es el
-|     caso de quien acompaña la operación de una sede sin dar clase.
-|   · Salvo que su ficha sea de PROFESOR (tipo de personal TPP): entonces
-|     no tener horarios significa que aún no le asignaron, y se le dice
-|     así. Antes caía en el caso anterior y veía todos los horarios de su
-|     sede (2026-11-28). Es la misma regla de «Registrar asistencia»: un
-|     profesor sólo ve lo que dicta.
+|   · Si no tiene ninguno y puede ver el reporte de asistencia, ve los de
+|     las sedes que le hayan asignado. Es el caso de quien acompaña la
+|     operación de una sede sin dar clase (secretaría, gerencia).
+|   · Si no tiene ninguno ni ese permiso —un profesor al que aún no le
+|     asignaron horario—, se le dice así y no ve nada más.
+|
+| Antes el segundo caso no pedía el permiso y un profesor sin horario veía
+| todos los horarios de su sede, con alumnos y profesores (2026-11-28).
+| No se decide por el tipo de personal de la ficha (TPP): en las escuelas
+| hermanas hay gerentes con ficha de entrenador y profesores con ficha de
+| empleado. El permiso, en cambio, no lo tiene ningún rol de profesor.
 |
 | Espera recibir $insDashboard ya instanciado.
 |
@@ -32,9 +36,9 @@ $usuarioSesion  = usuario_actual_id();
 $horarios     = $empleadoSesion > 0 ? $insDashboard->horariosDelEmpleado($empleadoSesion) : [];
 $vistaPropia  = !empty($horarios);
 $sedesUsuario = [];
-$esProfesor   = $insDashboard->esProfesor($empleadoSesion);
+$verSedes     = usuario_tiene_permiso('reporteAsistencia');
 
-if (!$vistaPropia && !$esProfesor) {
+if (!$vistaPropia && $verSedes) {
     $sedesUsuario = $insDashboard->sedesDelUsuario($usuarioSesion);
     $ids = array_map('intval', array_column($sedesUsuario, 'sede_id'));
     $horarios = $ids ? $insDashboard->horariosDeSedes($ids) : [];
@@ -109,7 +113,7 @@ $h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES
     <div class="card-header d-flex flex-wrap align-items-center gap-2">
         <h3 class="card-title me-auto">
             <i class="fas fa-clipboard-list me-2" aria-hidden="true"></i>
-            <?php echo ($vistaPropia || $esProfesor) ? 'Mis horarios y asistencia' : 'Horarios de mis sedes'; ?>
+            <?php echo ($vistaPropia || !$verSedes) ? 'Mis horarios y asistencia' : 'Horarios de mis sedes'; ?>
         </h3>
         <span class="text-body-secondary small"><?php echo ucfirst($nombreMes[$mesActual]) . ' ' . $anioActual; ?></span>
     </div>
@@ -123,7 +127,7 @@ $h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES
                 <?php if ($empleadoSesion === 0): ?>
                     Su usuario no está vinculado a una ficha de empleado, así que no se pueden
                     determinar sus horarios. Solicite al administrador que haga la vinculación.
-                <?php elseif ($esProfesor): ?>
+                <?php elseif (!$verSedes): ?>
                     Todavía no tiene horarios asignados. Cuando el administrador le asigne
                     uno, aparecerá aquí con sus alumnos y la asistencia del mes.
                 <?php elseif (!$sedesUsuario): ?>

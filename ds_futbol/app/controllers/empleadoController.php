@@ -846,721 +846,582 @@
 			return $option;
 		}
 
-		/*----------  Módulo ingresos  ----------*/
-		public function BuscarEmpleado($empleadoid){		
-			$consulta_datos="SELECT C.catalogo_valor, C.catalogo_descripcion AS Especialidad, 
-                                CASE WHEN empleado_estado = 'A' THEN 'Activo' WHEN empleado_estado = 'I' THEN 'Inactivo' ELSE 'Sin definir' END estado, 
-                                empleado_identificacion as identificacion, P.* 
+		/*==================================================================
+		| Honorarios de empleados (vista empleadoIE) · rediseño 2026-11-28
+		|==================================================================
+		| CADA PAGO SABE SU MES. ingreso_aniomes (AAAAMM, migración 105) es el
+		| mes de honorarios al que corresponde. ingreso_periodo se sigue
+		| escribiendo («Noviembre / 2026») porque los reportes lo muestran;
+		| antes era lo único que había, texto libre, y no servía para contar.
+		|
+		| TRES TIPOS DE PAGO
+		|   TIH  Pago honorarios      cierra el mes. Se propone lo que falta:
+		|                             honorarios de la ficha − anticipos del mes.
+		|   TIA  Anticipo honorarios  se entrega hoy y se descuenta en N meses:
+		|                             una fila por mes con su cuota, todas con la
+		|                             fecha de pago real. Los reportes de egresos
+		|                             suman por ingreso_fechapago, así que la caja
+		|                             sigue cuadrando: el día del anticipo sale
+		|                             el total, repartido en sus meses.
+		|   TIP  Pago personalizado   cualquier otro pago (bono, horas extra…):
+		|                             no cuenta para los honorarios del mes.
+		|
+		| MESES PENDIENTES. Desde el primer mes con pago de honorarios o
+		| anticipo (o el mes de ingreso, si aún no tiene ninguno) hasta el mes
+		| en curso, los que no tienen un «Pago honorarios». Se mira como mucho
+		| HON_MESES_ATRAS meses: con fechas de ingreso antiguas y sin pagos en
+		| el sistema, la lista no terminaría nunca. Lo pendiente de cada mes es
+		| honorarios − anticipos, con los honorarios ACTUALES de la ficha.
+		|
+		| FORMAS DE PAGO. El catálogo forma_pago es el mismo de los pagos de
+		| alumnos, así que no se desactiva nada: aquí sólo se ofrecen tres. Un
+		| pago antiguo con otra forma la conserva al editarlo.
+		*/
+
+		private const HON_TIPOS      = ['TIH' => 'Pago honorarios', 'TIA' => 'Anticipo honorarios', 'TIP' => 'Pago personalizado'];
+		private const HON_FORMAS     = ['FEF', 'FTL', 'FTP'];
+		private const HON_CUOTAS_MAX = 12;
+		private const HON_MESES_ATRAS = 24;
+		/* Hasta este día del mes, lo que se paga es del mes anterior (el trabajado). */
+		private const HON_DIAS_MES_ANTERIOR = 10;
+		private const HON_MESES = [1 => 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio',
+		                           'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+		private const HON_IMG_DIR = '../views/imagenes/ingresos/';
+
+		/** Anticipos del mes que descontó el último «Pago honorarios» validado (para el mensaje). */
+		private float $honAnticipoMes = 0.0;
+
+		/** «Noviembre / 2026» a partir de 202611. */
+		public static function mesTexto(int $aniomes): string {
+			return (self::HON_MESES[$aniomes % 100] ?? '?') . ' / ' . intdiv($aniomes, 100);
+		}
+
+		/** El mes $n meses después de $aniomes (AAAAMM). */
+		public static function mesMas(int $aniomes, int $n): int {
+			$t = intdiv($aniomes, 100) * 12 + ($aniomes % 100 - 1) + $n;
+			return intdiv($t, 12) * 100 + ($t % 12) + 1;
+		}
+
+		/** Texto guardado con limpiarCadena(), listo para pintarlo. */
+		private function hon_h($v): string {
+			return htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8'), ENT_QUOTES, 'UTF-8');
+		}
+
+		private function hon_dinero($v): string {
+			return '$' . number_format((float)$v, 2, '.', ',');
+		}
+
+		private function hon_error(string $texto, string $titulo = 'No se pudo guardar'): string {
+			return json_encode(['tipo' => 'simple', 'titulo' => $titulo, 'texto' => $texto, 'icono' => 'error']);
+		}
+
+		public function BuscarEmpleado($empleadoid){
+			$consulta_datos="SELECT C.catalogo_valor, C.catalogo_descripcion AS Especialidad,
+                                CASE WHEN empleado_estado = 'A' THEN 'Activo' WHEN empleado_estado = 'I' THEN 'Inactivo' ELSE 'Sin definir' END estado,
+                                empleado_identificacion as identificacion, T.catalogo_descripcion AS tipo_personal, S.sede_nombre, P.*
                                 FROM sujeto_empleado P
                                 LEFT JOIN general_tabla_catalogo C ON P.empleado_especialidadid = C.catalogo_valor
+                                LEFT JOIN general_tabla_catalogo T ON P.empleado_tipopersonalid = T.catalogo_valor
+                                LEFT JOIN general_sede S ON S.sede_id = P.empleado_sedeid
 								WHERE P.empleado_id = :empleado";
 			$datos = $this->ejecutarConsulta($consulta_datos, [':empleado' => (int)$empleadoid]);
 			return $datos;
 		}
 
-        public function listarOptionPago($ingreso_formapagoid){
-			$option="";
+		/** Formas de pago para los botones del formulario: [código => texto]; incluye la antigua del pago que se edita. */
+		public function formasPagoHonorarios(string $actual = ''): array {
+			$lista = implode("','", self::HON_FORMAS);
+			$filas = $this->ejecutarConsulta(
+				"SELECT C.catalogo_valor, C.catalogo_descripcion
+				   FROM general_tabla_catalogo C
+				   JOIN general_tabla T ON T.tabla_id = C.catalogo_tablaid AND T.tabla_nombre = 'forma_pago'
+				  WHERE (C.catalogo_estado = 'A' AND C.catalogo_valor IN ('$lista')) OR C.catalogo_valor = :actual
+				  ORDER BY FIELD(C.catalogo_valor, '$lista') = 0, FIELD(C.catalogo_valor, '$lista')",
+				[':actual' => $actual])->fetchAll();
+			$formas = [];
+			foreach ($filas as $f) {
+				$formas[$f['catalogo_valor']] = html_entity_decode((string)$f['catalogo_descripcion'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+			}
+			return $formas;
+		}
 
-			$consulta_datos="SELECT C.catalogo_valor, C.catalogo_descripcion 
-								FROM general_tabla_catalogo C
-								INNER JOIN general_tabla T on T.tabla_id = C.catalogo_tablaid
-								WHERE T.tabla_nombre = 'forma_pago' AND catalogo_estado = 'A'";	
-					
-			$datos = $this->ejecutarConsulta($consulta_datos);
-			$datos = $datos->fetchAll();
-			foreach($datos as $rows){	
-                if($ingreso_formapagoid == $rows['catalogo_valor']){	
-					$option.='<option value='.$rows['catalogo_valor'].' selected="selected">'.$rows['catalogo_descripcion'].'</option>';
-				}else{		
-				$option.='<option value='.$rows['catalogo_valor'].'>'.$rows['catalogo_descripcion'].'</option>';	
-                }				
+		/** Opciones de forma de pago: las tres de honorarios (y la del pago que se edita). */
+        public function listarOptionPago($ingreso_formapagoid){
+			$filas = $this->ejecutarConsulta(
+				"SELECT C.catalogo_valor, C.catalogo_descripcion
+				   FROM general_tabla_catalogo C
+				   JOIN general_tabla T ON T.tabla_id = C.catalogo_tablaid AND T.tabla_nombre = 'forma_pago'
+				  WHERE (C.catalogo_estado = 'A' AND C.catalogo_valor IN ('" . implode("','", self::HON_FORMAS) . "'))
+				     OR C.catalogo_valor = :actual
+				  ORDER BY FIELD(C.catalogo_valor, '" . implode("','", self::HON_FORMAS) . "') = 0, FIELD(C.catalogo_valor, '" . implode("','", self::HON_FORMAS) . "')",
+				[':actual' => (string)$ingreso_formapagoid])->fetchAll();
+
+			$option = '';
+			foreach ($filas as $f) {
+				$sel = $f['catalogo_valor'] === (string)$ingreso_formapagoid ? ' selected' : '';
+				$option .= '<option value="' . $this->hon_h($f['catalogo_valor']) . '"' . $sel . '>' . $this->hon_h($f['catalogo_descripcion']) . '</option>';
 			}
 			return $option;
 		}
 
+		/** Opciones de tipo de pago: los tres de honorarios (y el del pago antiguo que se edita). */
         public function listarTipoIngreso($ingreso_tipoingresoid){
-			$option="";
-
-			$consulta_datos="SELECT C.catalogo_valor, C.catalogo_descripcion 
-								FROM general_tabla_catalogo C
-								INNER JOIN general_tabla T on T.tabla_id = C.catalogo_tablaid
-								WHERE T.tabla_nombre = 'tipo_ingreso' AND catalogo_estado = 'A'";	
-					
-			$datos = $this->ejecutarConsulta($consulta_datos);
-			$datos = $datos->fetchAll();
-			foreach($datos as $rows){	
-                if($ingreso_tipoingresoid == $rows['catalogo_valor']){	
-					$option.='<option value='.$rows['catalogo_valor'].' selected="selected">'.$rows['catalogo_descripcion'].'</option>';
-				}else{		
-				$option.='<option value='.$rows['catalogo_valor'].'>'.$rows['catalogo_descripcion'].'</option>';	
-                }				
+			$tipos = self::HON_TIPOS;
+			$actual = (string)$ingreso_tipoingresoid;
+			if ($actual !== '' && !isset($tipos[$actual])) {
+				$desc = $this->ejecutarConsulta("SELECT catalogo_descripcion FROM general_tabla_catalogo WHERE catalogo_valor = :v",
+				                                [':v' => $actual])->fetchColumn();
+				$tipos[$actual] = $desc !== false ? html_entity_decode((string)$desc, ENT_QUOTES | ENT_HTML5, 'UTF-8') : $actual;
+			}
+			$option = '';
+			foreach ($tipos as $valor => $texto) {
+				$sel = $valor === $actual ? ' selected' : '';
+				$option .= '<option value="' . $this->hon_h($valor) . '"' . $sel . '>' . $this->hon_h($texto) . '</option>';
 			}
 			return $option;
+		}
+
+		/** Tipos de pago para los botones del formulario: [código => texto]; incluye el antiguo del pago que se edita. */
+		public function tiposPagoHonorarios(string $actual = ''): array {
+			$tipos = self::HON_TIPOS;
+			if ($actual !== '' && !isset($tipos[$actual])) {
+				$desc = $this->ejecutarConsulta("SELECT catalogo_descripcion FROM general_tabla_catalogo WHERE catalogo_valor = :v",
+				                                [':v' => $actual])->fetchColumn();
+				$tipos[$actual] = $desc !== false ? html_entity_decode((string)$desc, ENT_QUOTES | ENT_HTML5, 'UTF-8') : $actual;
+			}
+			return $tipos;
+		}
+
+		/**
+		 * Estado de los honorarios de un empleado, mes a mes.
+		 *
+		 *   sueldo      honorarios de la ficha (empleado_sueldo)
+		 *   meses       [AAAAMM => [honorario, anticipo, personalizado, cerrado]]
+		 *               sólo los meses que tienen algún pago
+		 *   pendientes  [[mes, texto, anticipo, pendiente], …] del más antiguo al más reciente
+		 *   total       suma de lo pendiente
+		 *   sugerido    el mes que se propone para el próximo pago
+		 *
+		 * $excluir deja fuera un pago (el que se está editando) para validar
+		 * como si no existiera.
+		 */
+		public function honorariosEmpleado(int $empleadoid, int $excluir = 0): array {
+			$e = $this->ejecutarConsulta(
+				"SELECT empleado_sueldo, empleado_fechaingreso, empleado_estado FROM sujeto_empleado WHERE empleado_id = :e",
+				[':e' => $empleadoid])->fetch();
+
+			$hoy = (int)date('Ym');
+			$r = ['sueldo' => 0.0, 'meses' => [], 'pendientes' => [], 'total' => 0.0, 'sugerido' => $hoy, 'trabajado' => $hoy, 'hoy' => $hoy];
+			if (!$e) { return $r; }
+			$sueldo = round((float)$e['empleado_sueldo'], 2);
+			$r['sueldo'] = $sueldo;
+
+			$filas = $this->ejecutarConsulta(
+				"SELECT ingreso_aniomes AS mes, ingreso_tipoingresoid AS tipo, SUM(ingreso_valor) AS total
+				   FROM empleado_ingreso
+				  WHERE ingreso_empleadoid = :e AND ingreso_estado <> 'E' AND ingreso_aniomes IS NOT NULL AND ingreso_id <> :x
+				  GROUP BY ingreso_aniomes, ingreso_tipoingresoid",
+				[':e' => $empleadoid, ':x' => $excluir])->fetchAll();
+
+			$meses = [];
+			foreach ($filas as $f) {
+				$m = (int)$f['mes'];
+				$meses[$m] ??= ['honorario' => 0.0, 'anticipo' => 0.0, 'personalizado' => 0.0, 'cerrado' => false];
+				if ($f['tipo'] === 'TIH')     { $meses[$m]['honorario'] += (float)$f['total']; $meses[$m]['cerrado'] = true; }
+				elseif ($f['tipo'] === 'TIA') { $meses[$m]['anticipo']  += (float)$f['total']; }
+				else                          { $meses[$m]['personalizado'] += (float)$f['total']; }
+			}
+			/* Cada anticipo del mes, para decir cuál se descuenta al pagar los honorarios. */
+			$anticipos = $this->ejecutarConsulta(
+				"SELECT ingreso_aniomes AS mes, ingreso_valor AS valor, ingreso_concepto AS concepto, ingreso_fechapago AS fecha
+				   FROM empleado_ingreso
+				  WHERE ingreso_empleadoid = :e AND ingreso_estado <> 'E' AND ingreso_tipoingresoid = 'TIA'
+				    AND ingreso_aniomes IS NOT NULL AND ingreso_id <> :x
+				  ORDER BY ingreso_aniomes, ingreso_id",
+				[':e' => $empleadoid, ':x' => $excluir])->fetchAll();
+			foreach ($anticipos as $a) {
+				$meses[(int)$a['mes']]['detalle'][] = [
+					'valor'    => round((float)$a['valor'], 2),
+					'concepto' => html_entity_decode((string)$a['concepto'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+					'fecha'    => $a['fecha'] ? date('d/m/Y', strtotime($a['fecha'])) : '',
+				];
+			}
+
+			ksort($meses);
+			$r['meses'] = $meses;
+
+			/* Desde cuándo se cuentan los meses. */
+			$conHonorarios = array_keys(array_filter($meses, static fn ($x) => $x['cerrado'] || $x['anticipo'] > 0));
+			$fIngreso = (string)$e['empleado_fechaingreso'];
+			$mesIngreso = preg_match('/^(\d{4})-(\d{2})/', $fIngreso, $p) && (int)$p[1] > 1900 ? (int)($p[1] . $p[2]) : $hoy;
+			$inicio = $conHonorarios ? min($conHonorarios) : $mesIngreso;
+			$inicio = max($inicio, self::mesMas($hoy, -self::HON_MESES_ATRAS + 1));
+
+			/* Un empleado inactivo no acumula meses nuevos: se revisa sólo hasta su último pago. */
+			$fin = $e['empleado_estado'] === 'A' ? $hoy : ($conHonorarios ? min($hoy, max($conHonorarios)) : 0);
+
+			for ($m = $inicio; $m <= $fin; $m = self::mesMas($m, 1)) {
+				$x = $meses[$m] ?? ['anticipo' => 0.0, 'cerrado' => false];
+				if ($x['cerrado']) { continue; }
+				$pend = round(max(0, $sueldo - $x['anticipo']), 2);
+				if ($pend <= 0 && $sueldo > 0) { continue; }
+				$r['pendientes'][] = ['mes' => $m, 'texto' => self::mesTexto($m), 'anticipo' => round($x['anticipo'], 2), 'pendiente' => $pend];
+				$r['total'] += $pend;
+			}
+			$r['total'] = round($r['total'], 2);
+
+			/*
+			| El mes TRABAJADO, el que se propone para un pago personalizado o un
+			| anticipo: el mes en curso; el anterior en los primeros días del mes
+			| (se paga lo trabajado) o si sus honorarios siguen pendientes (pagos
+			| atrasados). El pendiente más antiguo, en cambio, es para honorarios.
+			*/
+			$anterior = self::mesMas($hoy, -1);
+			$anteriorPendiente = in_array($anterior, array_column($r['pendientes'], 'mes'), true);
+			$r['trabajado'] = ((int)date('j') <= self::HON_DIAS_MES_ANTERIOR || $anteriorPendiente) ? $anterior : $hoy;
+
+			/* El mes propuesto: el pendiente más antiguo; si no hay, el primero sin pagar desde hoy. */
+			if ($r['pendientes']) {
+				$r['sugerido'] = $r['pendientes'][0]['mes'];
+			} else {
+				$m = $hoy;
+				while (!empty($meses[$m]['cerrado'])) { $m = self::mesMas($m, 1); }
+				$r['sugerido'] = $m;
+			}
+			return $r;
+		}
+
+		/**
+		 * Lee y valida el formulario de pago. Devuelve los datos limpios o, si
+		 * algo falla, la alerta JSON para devolver tal cual.
+		 *
+		 * $actual es la fila que se edita (null al registrar): conserva su tipo
+		 * o su forma de pago si son de los antiguos y no se cambian.
+		 */
+		private function leerPagoHonorarios(?array $actual): array|string {
+			$tipo  = (string)($_POST['ingreso_tipoingresoid'] ?? '');
+			$forma = (string)($_POST['ingreso_formapagoid'] ?? '');
+
+			if (!isset(self::HON_TIPOS[$tipo]) && !($actual && $tipo === $actual['ingreso_tipoingresoid'])) {
+				return $this->hon_error('Elija el tipo de pago: honorarios, anticipo o personalizado.');
+			}
+			if (!in_array($forma, self::HON_FORMAS, true) && !($actual && $forma === $actual['ingreso_formapagoid'])) {
+				return $this->hon_error('Elija la forma de pago: efectivo, transferencia Banco de Loja o Banco Pichincha.');
+			}
+
+			if (!preg_match('/^(\d{4})-(\d{2})$/', (string)($_POST['ingreso_mes'] ?? ''), $p) || (int)$p[2] < 1 || (int)$p[2] > 12 || (int)$p[1] < 2000 || (int)$p[1] > 2100) {
+				return $this->hon_error('Elija el mes de honorarios al que corresponde el pago.');
+			}
+			$aniomes = (int)($p[1] . $p[2]);
+
+			$valorTxt = str_replace(['$', ' '], '', (string)($_POST['ingreso_valor'] ?? ''));
+			$valorTxt = str_replace(',', '.', $valorTxt);
+			if (!preg_match('/^\d{1,7}(\.\d{1,2})?$/', $valorTxt) || (float)$valorTxt <= 0) {
+				return $this->hon_error('Escriba un valor mayor que cero, como 280 o 280.50.');
+			}
+			$valor = round((float)$valorTxt, 2);
+
+			$fechas = [];
+			foreach (['ingreso_fechapago' => 'de pago', 'ingreso_fechafactura' => 'de la factura'] as $campo => $nombre) {
+				$f = (string)($_POST[$campo] ?? '');
+				$d = DateTime::createFromFormat('!Y-m-d', $f);
+				if (!$d || $d->format('Y-m-d') !== $f) { return $this->hon_error("Elija la fecha $nombre."); }
+				$fechas[$campo] = $f;
+			}
+
+			$cuotas = 1;
+			if ($tipo === 'TIA' && !$actual) {
+				$cuotas = (int)($_POST['ingreso_cuotas'] ?? 0);
+				if ($cuotas < 1 || $cuotas > self::HON_CUOTAS_MAX) {
+					return $this->hon_error('Elija en cuántos meses se descuenta el anticipo (de 1 a ' . self::HON_CUOTAS_MAX . ').');
+				}
+			}
+
+			$concepto = trim(mb_substr(trim((string)($_POST['ingreso_concepto'] ?? '')), 0, 150));
+			if ($concepto === '') {
+				/* El anticipo no lleva mes: cada cuota se rotula «cuota k de N» y su mes ya es el de la fila. */
+				$concepto = $tipo === 'TIA' ? self::HON_TIPOS[$tipo] : (self::HON_TIPOS[$tipo] ?? 'Pago') . ' ' . self::mesTexto($aniomes);
+			}
+
+			return ['tipo' => $tipo, 'forma' => $forma, 'aniomes' => $aniomes, 'valor' => $valor, 'cuotas' => $cuotas,
+			        'fechapago' => $fechas['ingreso_fechapago'], 'fechafactura' => $fechas['ingreso_fechafactura'],
+			        'concepto' => $concepto];
+		}
+
+		/**
+		 * Reglas de honorarios sobre los datos ya leídos. Devuelve el reparto
+		 * [[mes, valor], …] (una fila salvo el anticipo) o la alerta JSON.
+		 */
+		private function repartoHonorarios(int $empleadoid, array $d, int $excluir = 0): array|string {
+			$hon = $this->honorariosEmpleado($empleadoid, $excluir);
+			$meses = $hon['meses'];
+
+			if ($d['tipo'] === 'TIH') {
+				if (!empty($meses[$d['aniomes']]['cerrado'])) {
+					return $this->hon_error('Los honorarios de ' . self::mesTexto($d['aniomes']) . ' ya están pagados. Si hay que corregir ese pago, edítelo en «Pagos realizados».');
+				}
+				/* Los anticipos del mes ya se entregaron: se restan de los
+				   honorarios y el pago sólo cubre la diferencia. Sin este tope
+				   se podía pagar el mes completo y el anticipo se perdía. */
+				$anticipo = round($meses[$d['aniomes']]['anticipo'] ?? 0, 2);
+				$this->honAnticipoMes = $anticipo;
+				if ($anticipo > 0 && $hon['sueldo'] > 0) {
+					$falta = round(max(0, $hon['sueldo'] - $anticipo), 2);
+					if ($d['valor'] > $falta + 0.004) {
+						return $this->hon_error(self::mesTexto($d['aniomes']) . ' tiene un anticipo de ' . $this->hon_dinero($anticipo)
+							. ' que se descuenta de los honorarios (' . $this->hon_dinero($hon['sueldo']) . '): el pago no puede pasar de '
+							. $this->hon_dinero($falta) . '. Si es un pago adicional, regístrelo como «Pago personalizado».',
+							'Hay un anticipo por descontar');
+					}
+				}
+				return [[$d['aniomes'], $d['valor']]];
+			}
+
+			if ($d['tipo'] !== 'TIA') {
+				return [[$d['aniomes'], $d['valor']]];
+			}
+
+			/* Anticipo: cuotas iguales en centavos; la última absorbe el redondeo. */
+			$n = $d['cuotas'];
+			$centavos = (int)round($d['valor'] * 100);
+			$base = intdiv($centavos, $n);
+			$reparto = [];
+			for ($i = 0; $i < $n; $i++) {
+				$mes = self::mesMas($d['aniomes'], $i);
+				$cuota = ($i === $n - 1 ? $centavos - $base * ($n - 1) : $base) / 100;
+				if ($cuota <= 0) {
+					return $this->hon_error('El anticipo es demasiado pequeño para repartirlo en ' . $n . ' meses.');
+				}
+				if (!empty($meses[$mes]['cerrado'])) {
+					return $this->hon_error('Los honorarios de ' . self::mesTexto($mes) . ' ya están pagados: el anticipo no se puede descontar de ese mes. Elija otro mes de inicio o menos meses.');
+				}
+				$libre = round($hon['sueldo'] - ($meses[$mes]['anticipo'] ?? 0), 2);
+				if ($hon['sueldo'] > 0 && $cuota > $libre + 0.004) {
+					return $this->hon_error('En ' . self::mesTexto($mes) . ' quedan ' . $this->hon_dinero(max(0, $libre))
+						. ' de honorarios por pagar y la cuota sería de ' . $this->hon_dinero($cuota) . '. Reparta el anticipo en más meses o baje el valor.');
+				}
+				$reparto[] = [$mes, $cuota];
+			}
+			return $reparto;
+		}
+
+		/**
+		 * Sube la factura o el comprobante. ['ok' => true, 'nombre' => ''] si
+		 * no se eligió archivo; ['ok' => false, 'alerta' => json] si falla.
+		 *
+		 * El nombre lleva un sufijo aleatorio de 6 caracteres: antes era
+		 * rand(0,100) y dos pagos del mismo empleado podían pisarse la imagen.
+		 */
+		private function subirImagenIngreso(string $campo, string $prefijo, int $empleadoid): array {
+			$f = $_FILES[$campo] ?? null;
+			if (!$f || ($f['name'] ?? '') === '' || (int)($f['size'] ?? 0) <= 0) {
+				return ['ok' => true, 'nombre' => ''];
+			}
+			if (!file_exists(self::HON_IMG_DIR) && !mkdir(self::HON_IMG_DIR, 0777)) {
+				return ['ok' => false, 'alerta' => $this->hon_error('No se pudo crear la carpeta de imágenes.')];
+			}
+			$mime = mime_content_type($f['tmp_name']);
+			if ($mime !== 'image/jpeg' && $mime !== 'image/png') {
+				return ['ok' => false, 'alerta' => $this->hon_error('La factura y el comprobante tienen que ser imágenes JPG o PNG.')];
+			}
+			if ($f['size'] / 1024 > 3000) {
+				return ['ok' => false, 'alerta' => $this->hon_error('La imagen supera los 3 MB permitidos.')];
+			}
+			$nombre = $prefijo . $empleadoid . '_' . bin2hex(random_bytes(3)) . ($mime === 'image/png' ? '.png' : '.jpg');
+			if (!$this->resizeImageGD($f['tmp_name'], 800, 600, self::HON_IMG_DIR . $nombre)) {
+				return ['ok' => false, 'alerta' => $this->hon_error('No es posible subir la imagen en este momento.')];
+			}
+			return ['ok' => true, 'nombre' => $nombre];
+		}
+
+		/** Borra una imagen de ingreso si ningún otro pago la usa. */
+		private function borrarImagenIngreso(string $nombre, int $ingresoid): void {
+			if ($nombre === '' || !is_file(self::HON_IMG_DIR . $nombre)) { return; }
+			$otros = (int)$this->ejecutarConsulta(
+				"SELECT COUNT(*) FROM empleado_ingreso WHERE ingreso_id <> :id AND (ingreso_factura = :n OR ingreso_comprobante = :n2)",
+				[':id' => $ingresoid, ':n' => $nombre, ':n2' => $nombre])->fetchColumn();
+			if ($otros === 0) { @unlink(self::HON_IMG_DIR . $nombre); }
 		}
 
 		public function registrarIngreso(){
-
-            # Almacenando datos#
-			$ingreso_formapagoid 		= $this->limpiarCadena($_POST['ingreso_formapagoid']);
-            $ingreso_tipoingresoid 		= $this->limpiarCadena($_POST['ingreso_tipoingresoid']);
-            $ingreso_empleadoid 		= $this->limpiarCadena($_POST['ingreso_empleadoid']);
-            $ingreso_valor     			= $this->limpiarCadena($_POST['ingreso_valor']);
-            $ingreso_concepto 			= $this->limpiarCadena($_POST['ingreso_concepto']);
-            $ingreso_fechafactura 		= $this->limpiarCadena($_POST['ingreso_fechafactura']);
-            $ingreso_fechapago			= $this->limpiarCadena($_POST['ingreso_fechapago']);
-            $ingreso_periodo 		    = $this->limpiarCadena($_POST['ingreso_periodo']);
-            $ingreso_estado           = "C";
-           
-            if ($ingreso_valor =="") {$ingreso_valor = 0;}
-
-			# Verificando campos obligatorios #
-		    if($ingreso_fechafactura=="" || $ingreso_fechapago=="" || $ingreso_periodo=="" || $ingreso_valor=="" || $ingreso_formapagoid=="" ){
-		    	$alerta=[
-					"tipo"=>"simple",
-					"titulo"=>"Error",
-					"texto"=>"No ha completado todos los campos obligatorios",
-					"icono"=>"error"
-				];
-				return json_encode($alerta);		        
-		    }
-
-			# Directorio de imagenes #
-			$img_dir="../views/imagenes/ingresos/";
-            $codigo=rand(0,100);
-
-			# Comprobar si selecciono la factura #
-    		if($_FILES['ingreso_factura']['name']!="" && $_FILES['ingreso_factura']['size']>0){
-    			# Creando directorio #
-		        if(!file_exists($img_dir)){
-		            if(!mkdir($img_dir,0777)){
-		            	$alerta=[
-							"tipo"=>"simple",
-							"titulo"=>"Error",
-							"texto"=>"Error al crear el directorio",
-							"icono"=>"error"
-						];
-						return json_encode($alerta);
-		            } 
-		        }
-
-		        # Verificando formato de imagenes #
-		        if(mime_content_type($_FILES['ingreso_factura']['tmp_name'])!="image/jpeg" && mime_content_type($_FILES['ingreso_factura']['tmp_name'])!="image/png"){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado es de un formato no permitido",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Verificando peso de imagen #
-		        if(($_FILES['ingreso_factura']['size']/1024)>3000){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado supera el peso permitido 3MB",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Nombre de la foto #
-		        $factura=str_ireplace(" ","_",$ingreso_empleadoid);
-		        $factura=$factura."_".$codigo;
-
-		        # Extension de la imagen #
-		        switch(mime_content_type($_FILES['ingreso_factura']['tmp_name'])){
-		            case 'image/jpeg':
-		                $factura="F".$factura.".jpg";
-		            break;
-		            case 'image/png':
-		                $factura="F".$factura.".png";
-		            break;
-		        }
-
-                $maxWidth = 800;
-    			$maxHeight = 600;
-
-				chmod($img_dir,0777);
-				$inputFile = ($_FILES['ingreso_factura']['tmp_name']);
-       			$outputFile = $img_dir.$factura;
-
-				# Moviendo imagen al directorio #
-				if ($this->resizeImageGD($inputFile, $maxWidth, $maxHeight, $outputFile)) {
-					
-				}else{
-					$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"No es posible subir la imagen al sistema en este momento",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-				}
-    		}else{
-    			$factura="";
-    		}	
-
-            # Comprobar si selecciono el comprobante de pago #
-    		if($_FILES['ingreso_comprobante']['name']!="" && $_FILES['ingreso_comprobante']['size']>0){
-    			# Creando directorio #
-		        if(!file_exists($img_dir)){
-		            if(!mkdir($img_dir,0777)){
-		            	$alerta=[
-							"tipo"=>"simple",
-							"titulo"=>"Error",
-							"texto"=>"Error al crear el directorio",
-							"icono"=>"error"
-						];
-						return json_encode($alerta);
-		            } 
-		        }
-
-		        # Verificando formato de imagenes #
-		        if(mime_content_type($_FILES['ingreso_comprobante']['tmp_name'])!="image/jpeg" && mime_content_type($_FILES['ingreso_comprobante']['tmp_name'])!="image/png"){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado es de un formato no permitido",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Verificando peso de imagen #
-		        if(($_FILES['ingreso_comprobante']['size']/1024)>3000){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado supera el peso permitido 3MB",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Nombre de la foto #
-		        $comprobante=str_ireplace(" ","_",$ingreso_empleadoid);
-		        $comprobante=$comprobante."_".$codigo;
-
-		        # Extension de la imagen #
-		        switch(mime_content_type($_FILES['ingreso_comprobante']['tmp_name'])){
-		            case 'image/jpeg':
-		                $comprobante="C".$comprobante.".jpg";
-		            break;
-		            case 'image/png':
-		                $comprobante="C".$comprobante.".png";
-		            break;
-		        }
-
-                $maxWidth = 800;
-    			$maxHeight = 600;
-
-				chmod($img_dir,0777);
-				$inputFile = ($_FILES['ingreso_comprobante']['tmp_name']);
-       			$outputFile = $img_dir.$comprobante;
-
-				# Moviendo imagen al directorio #
-				//if(!move_uploaded_file($_FILES['alumno_foto']['tmp_name'],$img_dir.$foto)){
-				if ($this->resizeImageGD($inputFile, $maxWidth, $maxHeight, $outputFile)) {
-					
-				}else{
-					$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"No es posible subir la imagen al sistema en este momento",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-				}
-    		}else{
-    			$comprobante="";
-    		}
-
-            $ingreso_datos_reg=[
-				[
-					"campo_nombre"=>"ingreso_formapagoid",
-					"campo_marcador"=>":Formapagoid",
-					"campo_valor"=>$ingreso_formapagoid
-				],		
-                [
-					"campo_nombre"=>"ingreso_tipoingresoid",
-					"campo_marcador"=>":Tipopagoid",
-					"campo_valor"=>$ingreso_tipoingresoid
-				],			
-				[
-					"campo_nombre"=>"ingreso_empleadoid",
-					"campo_marcador"=>":Empleadoid",
-					"campo_valor"=>$ingreso_empleadoid
-				],				
-				[
-					"campo_nombre"=>"ingreso_valor",
-					"campo_marcador"=>":Valor",
-					"campo_valor"=>$ingreso_valor
-				],	
-				[
-					"campo_nombre"=>"ingreso_concepto",
-					"campo_marcador"=>":Concepto",
-					"campo_valor"=>$ingreso_concepto
-				],
-				[
-					"campo_nombre"=>"ingreso_fechafactura",
-					"campo_marcador"=>":Fecha",
-					"campo_valor"=>$ingreso_fechafactura
-				],				
-				[
-					"campo_nombre"=>"ingreso_fechapago",
-					"campo_marcador"=>":Fechapago",
-					"campo_valor"=>$ingreso_fechapago
-				],
-				[
-					"campo_nombre"=>"ingreso_periodo",
-					"campo_marcador"=>":Periodo",
-					"campo_valor"=>$ingreso_periodo
-				],				
-				[
-					"campo_nombre"=>"ingreso_factura",
-					"campo_marcador"=>":Factura",
-					"campo_valor"=>$factura
-				],
-				[
-					"campo_nombre"=>"ingreso_estado",
-					"campo_marcador"=>":Estado",
-					"campo_valor"=>$ingreso_estado 
-				],
-				[
-					"campo_nombre"=>"ingreso_comprobante",
-					"campo_marcador"=>":Comprobante",
-					"campo_valor"=>$comprobante
-				]
-			];	
-
-            $registrar_ingreso=$this->guardarDatos("empleado_ingreso",$ingreso_datos_reg);
-            if($registrar_ingreso->rowCount()>0){
-                $alerta=[
-                    "tipo"=>"recargar",
-                    "titulo"=>"ingreso registrado",
-                    "texto"=>"El ingreso se registró correctamente",
-                    "icono"=>"success"
-                ];
-
-            }else{
-                
-                if(is_file($img_dir.$factura)){
-                    chmod($img_dir.$factura,0777);
-                    unlink($img_dir.$factura);
-                }
-
-                $alerta=[
-                    "tipo"=>"simple",
-                    "titulo"=>"Ocurrió un error inesperado",
-                    "texto"=>"No se pudo registrar el ingreso, por favor intente nuevamente",
-                    "icono"=>"error"
-                ];
-            }
-            return json_encode($alerta);
-        }
-
-        public function listarPagosIngreso($empleadoid){            	
-			$tabla="";
-			$eliminarpago="";
-			$consulta_datos="SELECT ROW_NUMBER() OVER (ORDER BY ingreso_id) AS fila_numero, IFNULL(P.PAGOS_PENDIENTES, 0)PAGOS_PENDIENTES, 
-                                F.catalogo_descripcion as FormaPago, T.catalogo_descripcion as TipoPago, H.* 
-                                FROM empleado_ingreso H  
-                                LEFT JOIN (
-                                    SELECT COUNT(1)PAGOS_PENDIENTES, trxh_pagoid 
-                                    FROM empleado_ingreso_trx
-                                    GROUP BY trxh_pagoid
-                                )P ON P.trxh_pagoid = H.ingreso_id
-                                LEFT JOIN general_tabla_catalogo F on F.catalogo_valor = ingreso_formapagoid 
-                                LEFT JOIN general_tabla_catalogo T on T.catalogo_valor = ingreso_tipoingresoid 
-                                WHERE (H.ingreso_empleadoid = :empleado AND H.ingreso_estado NOT IN ('E')) ORDER BY ingreso_id DESC";
-                $datos = $this->ejecutarConsulta($consulta_datos, [':empleado' => (int)$empleadoid]);
-                $datos = $datos->fetchAll();
-                foreach($datos as $rows){
-
-                if ($rows['ingreso_estado'] == 'C'){
-                    $ingreso_estado = 'Cancelado';
-                    $class = '';
-                }elseif($rows['ingreso_estado'] == 'P'){
-                    $ingreso_estado = '<span class="badge bg-danger"> Pendiente';
-                    $class = 'class="text-danger"';
-                }elseif($rows['ingreso_estado'] == 'J'){
-                    $ingreso_estado = ' Justificado';
-                    $class = 'class="text-primary"';
-                }
-
-                if($rows['PAGOS_PENDIENTES']>0){
-                    $eliminarpago="disabled";
-                }else{
-                    $eliminarpago="";
-                }
-				
-			$tabla.='
-				<tr '.$class.'>
-					<td>'.$rows['fila_numero'].'</td>
-					<td>'.$rows['ingreso_periodo'].'</td>
-					<td>'.$rows['ingreso_valor'].'</td>
-					<td>'.$rows['FormaPago'].'</td>
-                    <td>'.$rows['TipoPago'].'</td>
-					<td>'.$ingreso_estado.'</td>
-					<td>
-						'.$this->siPuede('eliminar','empleadoList','<form class="FormularioAjax" action="'.APP_URL.'app/ajax/ingresoAjax.php" method="POST" autocomplete="off" >
-							<input type="hidden" name="modulo_ingreso" value="eliminar">
-							<input type="hidden" name="ingreso_id" value="'.$rows['ingreso_id'].'">						
-							<button type="submit" class="btn float-end btn-danger btn-sm " style="margin-right: 5px;" '.$eliminarpago.' title="Eliminar" aria-label="Eliminar"><i class="fas fa-trash"></i></button>
-						</form>').'
-						'.$this->siPuede('editar','empleadoList','<a href="'.APP_URL.'empleadoIE/'.$empleadoid.'/'.$rows['ingreso_id'].'/" class="btn float-end btn-success btn-sm" style="margin-right: 5px;"  title="Editar" aria-label="Editar"><i class="fas fa-pen"></i></a>').'						
-					</td>
-				</tr>';	
+			$empleadoid = (int)($_POST['ingreso_empleadoid'] ?? 0);
+			$existe = $this->ejecutarConsulta("SELECT COUNT(*) FROM sujeto_empleado WHERE empleado_id = :e", [':e' => $empleadoid])->fetchColumn();
+			if (!(int)$existe) {
+				return $this->hon_error('El empleado no se encuentra en el sistema.');
 			}
-			return $tabla;		
+
+			$d = $this->leerPagoHonorarios(null);
+			if (is_string($d)) { return $d; }
+
+			$reparto = $this->repartoHonorarios($empleadoid, $d);
+			if (is_string($reparto)) { return $reparto; }
+
+			$factura = $this->subirImagenIngreso('ingreso_factura', 'F', $empleadoid);
+			if (!$factura['ok']) { return $factura['alerta']; }
+			$comprobante = $this->subirImagenIngreso('ingreso_comprobante', 'C', $empleadoid);
+			if (!$comprobante['ok']) { $this->borrarImagenIngreso($factura['nombre'], 0); return $comprobante['alerta']; }
+
+			/* Todas las filas o ninguna: un anticipo a medio guardar descontaría
+			   unos meses y otros no. Las imágenes van sólo en la primera cuota,
+			   para que editar o borrar otra no se lleve el archivo. */
+			$pdo = $this->conectar();
+			try {
+				$pdo->beginTransaction();
+				$ins = $pdo->prepare(
+					"INSERT INTO empleado_ingreso
+					        (ingreso_formapagoid, ingreso_tipoingresoid, ingreso_empleadoid, ingreso_valor, ingreso_concepto,
+					         ingreso_fechafactura, ingreso_fechapago, ingreso_periodo, ingreso_aniomes, ingreso_estado,
+					         ingreso_factura, ingreso_comprobante)
+					 VALUES (:forma, :tipo, :emp, :valor, :concepto, :ffactura, :fpago, :periodo, :mes, 'C', :factura, :comprobante)");
+				$n = count($reparto);
+				foreach ($reparto as $i => [$mes, $valor]) {
+					$concepto = $n > 1 ? $d['concepto'] . ' · cuota ' . ($i + 1) . ' de ' . $n : $d['concepto'];
+					$ins->execute([
+						':forma' => $d['forma'], ':tipo' => $d['tipo'], ':emp' => $empleadoid, ':valor' => $valor,
+						':concepto' => $this->limpiarCadena($concepto), ':ffactura' => $d['fechafactura'], ':fpago' => $d['fechapago'],
+						':periodo' => self::mesTexto($mes), ':mes' => $mes,
+						':factura' => $i === 0 ? $factura['nombre'] : '', ':comprobante' => $i === 0 ? $comprobante['nombre'] : '',
+					]);
+				}
+				$pdo->commit();
+			} catch (\Throwable $ex) {
+				if ($pdo->inTransaction()) { $pdo->rollBack(); }
+				$this->borrarImagenIngreso($factura['nombre'], 0);
+				$this->borrarImagenIngreso($comprobante['nombre'], 0);
+				return $this->hon_error('No se pudo registrar el pago, por favor intente nuevamente.', 'Ocurrió un error inesperado');
+			}
+
+			if ($d['tipo'] === 'TIA') {
+				$detalle = implode(', ', array_map(fn ($x) => self::mesTexto($x[0]) . ' ' . $this->hon_dinero($x[1]), $reparto));
+				$texto = 'Anticipo de ' . $this->hon_dinero($d['valor']) . ' registrado. Se descuenta de los honorarios de: ' . $detalle . '.';
+			} else {
+				$texto = self::HON_TIPOS[$d['tipo']] . ' de ' . self::mesTexto($d['aniomes']) . ' por ' . $this->hon_dinero($d['valor']) . ' registrado.';
+				if ($d['tipo'] === 'TIH' && $this->honAnticipoMes > 0) {
+					$texto .= ' Se descontó el anticipo de ' . $this->hon_dinero($this->honAnticipoMes) . ' entregado para ese mes.';
+				}
+			}
+			return json_encode(['tipo' => 'recargar', 'titulo' => 'Pago registrado', 'texto' => $texto, 'icono' => 'success']);
+		}
+
+        public function listarPagosIngreso($empleadoid){
+			$filas = $this->ejecutarConsulta(
+				"SELECT H.*, F.catalogo_descripcion AS FormaPago, T.catalogo_descripcion AS TipoPago,
+				        IF(H.ingreso_tipoingresoid = 'TIH',
+				           (SELECT SUM(A.ingreso_valor) FROM empleado_ingreso A
+				             WHERE A.ingreso_empleadoid = H.ingreso_empleadoid AND A.ingreso_aniomes = H.ingreso_aniomes
+				               AND A.ingreso_tipoingresoid = 'TIA' AND A.ingreso_estado <> 'E'), NULL) AS AnticipoMes
+				   FROM empleado_ingreso H
+				   LEFT JOIN general_tabla_catalogo F ON F.catalogo_valor = H.ingreso_formapagoid
+				   LEFT JOIN general_tabla_catalogo T ON T.catalogo_valor = H.ingreso_tipoingresoid
+				  WHERE H.ingreso_empleadoid = :empleado AND H.ingreso_estado <> 'E'
+				  ORDER BY H.ingreso_aniomes DESC, H.ingreso_id DESC",
+				[':empleado' => (int)$empleadoid])->fetchAll();
+
+			$insignia = ['TIH' => 'text-bg-success', 'TIA' => 'text-bg-warning', 'TIP' => 'text-bg-info'];
+			$tabla = '';
+			foreach ($filas as $r) {
+				$id   = (int)$r['ingreso_id'];
+				$mes  = (int)$r['ingreso_aniomes'];
+				$tipo = (string)$r['ingreso_tipoingresoid'];
+				$etiquetaTipo = self::HON_TIPOS[$tipo] ?? html_entity_decode((string)$r['TipoPago'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+				$fecha = $r['ingreso_fechapago'] ? date('d/m/Y', strtotime($r['ingreso_fechapago'])) : '';
+
+				$adjuntos = '';
+				foreach (['ingreso_comprobante' => ['fa-receipt', 'Ver comprobante'], 'ingreso_factura' => ['fa-file-invoice', 'Ver factura']] as $campo => [$icono, $txt]) {
+					if (!empty($r[$campo])) {
+						$adjuntos .= '<a href="' . $this->hon_h(media_url('ingreso', $r[$campo])) . '" target="_blank" rel="noopener" class="btn btn-outline-secondary btn-sm" title="' . $txt . '" aria-label="' . $txt . '"><i class="fas ' . $icono . '" aria-hidden="true"></i></a>';
+					}
+				}
+
+				$tabla .= '
+					<tr>
+						<td class="ds-ficha__principal" data-order="' . $mes . sprintf('%07d', $id) . '">
+							<div class="ds-ficha__nombre">' . ($mes ? self::mesTexto($mes) : $this->hon_h($r['ingreso_periodo'])) . '</div>
+							<div class="ds-ficha__meta">' . $this->hon_h($r['ingreso_concepto']) . '</div>'
+							. ((float)$r['AnticipoMes'] > 0 ? '<div class="ds-ficha__meta text-warning-emphasis"><i class="fas fa-hand-holding-usd me-1" aria-hidden="true"></i>Se descontó anticipo de ' . $this->hon_dinero($r['AnticipoMes']) . '</div>' : '') . '
+						</td>
+						<td class="ds-ficha__dato hon-valor" data-etiqueta="Valor" data-order="' . (float)$r['ingreso_valor'] . '">' . $this->hon_dinero($r['ingreso_valor']) . '</td>
+						<td class="ds-ficha__dato" data-etiqueta="Forma de pago">' . $this->hon_h($r['FormaPago']) . '</td>
+						<td class="ds-ficha__dato" data-etiqueta="Pagado el" data-order="' . $this->hon_h($r['ingreso_fechapago']) . '">' . $fecha . '</td>
+						<td class="ds-ficha__estado"><span class="badge ' . ($insignia[$tipo] ?? 'text-bg-secondary') . '">' . $this->hon_h($etiquetaTipo) . '</span></td>
+						<td class="ds-ficha__acciones">
+							<div class="ds-ficha__botones">
+								' . $adjuntos . '
+								' . $this->siPuede('editar', 'empleadoList', '<a href="' . APP_URL . 'empleadoIE/' . (int)$empleadoid . '/' . $id . '/" class="btn btn-outline-primary btn-sm" title="Editar" aria-label="Editar el pago de ' . ($mes ? self::mesTexto($mes) : '') . '"><i class="fas fa-pen" aria-hidden="true"></i></a>') . '
+								' . $this->siPuede('eliminar', 'empleadoList', '<form class="FormularioAjax" action="' . APP_URL . 'app/ajax/empleadoAjax.php" method="POST" autocomplete="off">
+									<input type="hidden" name="modulo_ingreso" value="eliminar">
+									<input type="hidden" name="ingreso_id" value="' . $id . '">
+									<button type="submit" class="btn btn-outline-danger btn-sm" title="Eliminar" aria-label="Eliminar el pago de ' . ($mes ? self::mesTexto($mes) : '') . '"><i class="fas fa-trash" aria-hidden="true"></i></button>
+								</form>') . '
+							</div>
+						</td>
+					</tr>';
+			}
+			return $tabla;
         }
 
 		public function actualizarIngreso(){
-            $ingresoid=$this->limpiarCadena($_POST['ingreso_id']);
+			$ingresoid = (int)($_POST['ingreso_id'] ?? 0);
+			$actual = $this->ejecutarConsulta("SELECT * FROM empleado_ingreso WHERE ingreso_id = :id AND ingreso_estado <> 'E'", [':id' => $ingresoid])->fetch();
+			if (!$actual) {
+				return $this->hon_error('El pago no se encuentra en el sistema.', 'Error');
+			}
+			$empleadoid = (int)$actual['ingreso_empleadoid'];
 
-			# Verificando existencia de equipo #
-			$ingreso=$this->ejecutarConsulta("SELECT * FROM empleado_ingreso WHERE ingreso_id = :id", [':id' => (int)$ingresoid]);
-			if($ingreso->rowCount()<=0){	
-				$alerta=[
-					"tipo"=>"simple",
-					"titulo"=>"Error",
-					"texto"=>"El ingreso no se encuentra en el sistema",
-					"icono"=>"error"
-				];
-				return json_encode($alerta);		    
-			}else{
-				$ingreso              	= $ingreso->fetch();
-                $ingreso_formapagoid	= $ingreso['ingreso_formapagoid'];
-                $ingreso_tipoingresoid 	= $ingreso['ingreso_tipoingresoid'];
-                $ingreso_empleadoid 	= $ingreso['ingreso_empleadoid'];
-                $ingreso_valor     		= $ingreso['ingreso_valor'];
-                $ingreso_concepto 		= $ingreso['ingreso_concepto'];
-                $ingreso_fechafactura	= $ingreso['ingreso_fechafactura'];
-                $ingreso_fechapago		= $ingreso['ingreso_fechapago'];
-                $ingreso_periodo 		= $ingreso['ingreso_periodo'];
-				$ingreso_estado 		= $ingreso['ingreso_estado'];
-			}	
+			$d = $this->leerPagoHonorarios($actual);
+			if (is_string($d)) { return $d; }
 
-            # Almacenando datos#
-			$ingreso_formapagoid 	= $this->limpiarCadena($_POST['ingreso_formapagoid']);
-            $ingreso_tipoingresoid 	= $this->limpiarCadena($_POST['ingreso_tipoingresoid']);
-            $ingreso_empleadoid 	= $this->limpiarCadena($_POST['ingreso_empleadoid']);
-            $ingreso_valor     		= $this->limpiarCadena($_POST['ingreso_valor']);
-            $ingreso_concepto 		= $this->limpiarCadena($_POST['ingreso_concepto']);
-            $ingreso_fechafactura   = $this->limpiarCadena($_POST['ingreso_fechafactura']);
-            $ingreso_fechapago		= $this->limpiarCadena($_POST['ingreso_fechapago']);
-            $ingreso_periodo 		= $this->limpiarCadena($_POST['ingreso_periodo']);
-            $ingreso_estado         = "C";
-           
-            if ($ingreso_valor =="") {$ingreso_valor = 0;}
-            
-			# Verificando campos obligatorios #
-		    if($ingreso_fechafactura=="" || $ingreso_fechapago=="" || $ingreso_periodo=="" || $ingreso_valor=="" || $ingreso_formapagoid=="" ){
-		    	$alerta=[
-					"tipo"=>"simple",
-					"titulo"=>"Error",
-					"texto"=>"No ha completado todos los campos obligatorios",
-					"icono"=>"error"
-				];
-				return json_encode($alerta);		        
-		    }
+			/* Editar es siempre una fila: un anticipo ya repartido se corrige cuota por cuota. */
+			$reparto = $this->repartoHonorarios($empleadoid, $d + ['cuotas' => 1], $ingresoid);
+			if (is_string($reparto)) { return $reparto; }
+			[$mes, $valor] = $reparto[0];
 
-            $ingreso_datos_reg=[
-				[
-					"campo_nombre"=>"ingreso_formapagoid",
-					"campo_marcador"=>":Formapagoid",
-					"campo_valor"=>$ingreso_formapagoid
-				],	
-                [
-					"campo_nombre"=>"ingreso_tipoingresoid",
-					"campo_marcador"=>":Tipoingresoid",
-					"campo_valor"=>$ingreso_tipoingresoid
-				],				
-				[
-					"campo_nombre"=>"ingreso_empleadoid",
-					"campo_marcador"=>":Empleadoid",
-					"campo_valor"=>$ingreso_empleadoid
-				],				
-				[
-					"campo_nombre"=>"ingreso_valor",
-					"campo_marcador"=>":Valor",
-					"campo_valor"=>$ingreso_valor
-				],	
-				[
-					"campo_nombre"=>"ingreso_concepto",
-					"campo_marcador"=>":Concepto",
-					"campo_valor"=>$ingreso_concepto
-				],
-				[
-					"campo_nombre"=>"ingreso_fechafactura",
-					"campo_marcador"=>":Fecha",
-					"campo_valor"=>$ingreso_fechafactura
-				],				
-				[
-					"campo_nombre"=>"ingreso_fechapago",
-					"campo_marcador"=>":Fechapago",
-					"campo_valor"=>$ingreso_fechapago
-				],
-				[
-					"campo_nombre"=>"ingreso_periodo",
-					"campo_marcador"=>":Periodo",
-					"campo_valor"=>$ingreso_periodo
-				],				
-				[
-					"campo_nombre"=>"ingreso_estado",
-					"campo_marcador"=>":Estado",
-					"campo_valor"=>$ingreso_estado 
-				]
-			];	
-
-			# Directorio de imagenes #
-			$img_dir="../views/imagenes/ingresos/";
-            $codigo=rand(0,100);
-
-			# Comprobar si selecciono la factura #
-    		if($_FILES['ingreso_factura']['name']!="" && $_FILES['ingreso_factura']['size']>0){
-    			# Creando directorio #
-		        if(!file_exists($img_dir)){
-		            if(!mkdir($img_dir,0777)){
-		            	$alerta=[
-							"tipo"=>"simple",
-							"titulo"=>"Error",
-							"texto"=>"Error al crear el directorio",
-							"icono"=>"error"
-						];
-						return json_encode($alerta);
-		            } 
-		        }
-
-		        # Verificando formato de imagenes #
-		        if(mime_content_type($_FILES['ingreso_factura']['tmp_name'])!="image/jpeg" && mime_content_type($_FILES['ingreso_factura']['tmp_name'])!="image/png"){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado es de un formato no permitido",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Verificando peso de imagen #
-		        if(($_FILES['ingreso_factura']['size']/1024)>3000){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado supera el peso permitido 3MB",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Nombre de la foto #
-		        $factura=str_ireplace(" ","_",$ingreso_empleadoid);
-		        $factura=$factura."_".$codigo;
-
-		        # Extension de la imagen #
-		        switch(mime_content_type($_FILES['ingreso_factura']['tmp_name'])){
-		            case 'image/jpeg':
-		                $factura="F".$factura.".jpg";
-		            break;
-		            case 'image/png':
-		                $factura="F".$factura.".png";
-		            break;
-		        }
-
-                $maxWidth = 800;
-    			$maxHeight = 600;
-
-				chmod($img_dir,0777);
-				$inputFile = ($_FILES['ingreso_factura']['tmp_name']);
-       			$outputFile = $img_dir.$factura;
-
-				# Moviendo imagen al directorio #
-				if ($this->resizeImageGD($inputFile, $maxWidth, $maxHeight, $outputFile)) {
-					
-				}else{
-					$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"No es posible subir la imagen al sistema en este momento",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-				}
-                
-                # Eliminando imagen anterior #
-                if(is_file($img_dir.$ingreso['ingreso_factura']) && $ingreso['ingreso_factura']!=$factura){
-                    chmod($img_dir.$ingreso['ingreso_factura'], 0777);
-                    unlink($img_dir.$ingreso['ingreso_factura']);
-                }				
-                
-                $ingreso_datos_reg[] = [
-                    "campo_nombre" => "ingreso_factura",
-                    "campo_marcador" => ":Factura",
-                    "campo_valor" => $factura
-                ];	            
-    		}
-                   
-            # Comprobar si selecciono el comprobante de pago #
-    		if($_FILES['ingreso_comprobante']['name']!="" && $_FILES['ingreso_comprobante']['size']>0){
-    			# Creando directorio #
-		        if(!file_exists($img_dir)){
-		            if(!mkdir($img_dir,0777)){
-		            	$alerta=[
-							"tipo"=>"simple",
-							"titulo"=>"Error",
-							"texto"=>"Error al crear el directorio",
-							"icono"=>"error"
-						];
-						return json_encode($alerta);
-		            } 
-		        }
-
-		        # Verificando formato de imagenes #
-		        if(mime_content_type($_FILES['ingreso_comprobante']['tmp_name'])!="image/jpeg" && mime_content_type($_FILES['ingreso_comprobante']['tmp_name'])!="image/png"){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado es de un formato no permitido",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Verificando peso de imagen #
-		        if(($_FILES['ingreso_comprobante']['size']/1024)>3000){
-		        	$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"La imagen que ha seleccionado supera el peso permitido 3MB",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-		        }
-
-		        # Nombre de la foto #
-		        $comprobante=str_ireplace(" ","_",$ingreso_empleadoid);
-		        $comprobante=$comprobante."_".$codigo;
-
-		        # Extension de la imagen #
-		        switch(mime_content_type($_FILES['ingreso_comprobante']['tmp_name'])){
-		            case 'image/jpeg':
-		                $comprobante="C".$comprobante.".jpg";
-		            break;
-		            case 'image/png':
-		                $comprobante="C".$comprobante.".png";
-		            break;
-		        }
-
-                $maxWidth = 800;
-    			$maxHeight = 600;
-
-				chmod($img_dir,0777);
-				$inputFile = ($_FILES['ingreso_comprobante']['tmp_name']);
-       			$outputFile = $img_dir.$comprobante;
-
-				# Moviendo imagen al directorio #
-				//if(!move_uploaded_file($_FILES['alumno_foto']['tmp_name'],$img_dir.$foto)){
-				if ($this->resizeImageGD($inputFile, $maxWidth, $maxHeight, $outputFile)) {
-					
-				}else{
-					$alerta=[
-						"tipo"=>"simple",
-						"titulo"=>"Error",
-						"texto"=>"No es posible subir la imagen al sistema en este momento",
-						"icono"=>"error"
-					];
-					return json_encode($alerta);
-				}
-                # Eliminando imagen anterior #
-                if(is_file($img_dir.$ingreso['ingreso_comprobante']) && $ingreso['ingreso_comprobante']!=$comprobante){
-                    chmod($img_dir.$ingreso['ingreso_comprobante'], 0777);
-                    unlink($img_dir.$ingreso['ingreso_comprobante']);
-                }				
-                
-                $ingreso_datos_reg[] = [
-                    "campo_nombre" => "ingreso_comprobante",
-                    "campo_marcador" => ":Comprobante",
-                    "campo_valor" => $comprobante
-                ];	        
-    		}
-            $condicion=[
-				"condicion_campo"=>"ingreso_id",
-				"condicion_marcador"=>":ingresoid",
-				"condicion_valor"=>$ingresoid
+			$campos = [
+				'ingreso_formapagoid' => $d['forma'], 'ingreso_tipoingresoid' => $d['tipo'], 'ingreso_valor' => $valor,
+				'ingreso_concepto' => $this->limpiarCadena($d['concepto']), 'ingreso_fechafactura' => $d['fechafactura'],
+				'ingreso_fechapago' => $d['fechapago'], 'ingreso_periodo' => self::mesTexto($mes), 'ingreso_aniomes' => $mes,
 			];
 
-			if($this->actualizarDatos("empleado_ingreso",$ingreso_datos_reg,$condicion)){					
-				
-				$alerta=[
-					"tipo"=>"recargar",
-					"titulo"=>"ingreso actualizado",
-					"texto"=>"El ingreso se actualizó correctamente",
-					"icono"=>"success"
-				];  
-            }
-            else{
-				$alerta=[
-					"tipo"=>"simple",
-					"titulo"=>"Ingreso no actualizado",
-					"texto"=>"No fue posible actualizar el ingreso, por favor intente nuevamente",
-					"icono"=>"success"
-				];
+			$nuevas = [];
+			foreach (['ingreso_factura' => 'F', 'ingreso_comprobante' => 'C'] as $campo => $prefijo) {
+				$sub = $this->subirImagenIngreso($campo, $prefijo, $empleadoid);
+				if (!$sub['ok']) {
+					foreach ($nuevas as $n) { $this->borrarImagenIngreso($n, $ingresoid); }
+					return $sub['alerta'];
+				}
+				if ($sub['nombre'] !== '') { $campos[$campo] = $sub['nombre']; $nuevas[$campo] = $sub['nombre']; }
 			}
-			return json_encode($alerta);
+
+			$set = implode(', ', array_map(static fn ($c) => "$c = :$c", array_keys($campos)));
+			$param = [':id' => $ingresoid];
+			foreach ($campos as $c => $v) { $param[":$c"] = $v; }
+			$this->ejecutarConsulta("UPDATE empleado_ingreso SET $set WHERE ingreso_id = :id", $param);
+
+			foreach ($nuevas as $campo => $n) {
+				if ((string)$actual[$campo] !== $n) { $this->borrarImagenIngreso((string)$actual[$campo], $ingresoid); }
+			}
+
+			return json_encode(['tipo' => 'redireccionar', 'titulo' => 'Pago actualizado',
+			                    'texto' => self::mesTexto($mes) . ': ' . (self::HON_TIPOS[$d['tipo']] ?? 'pago') . ' por ' . $this->hon_dinero($valor) . '.',
+			                    'icono' => 'success', 'url' => APP_URL . 'empleadoIE/' . $empleadoid . '/']);
         }
-    
-        public function eliminarIngreso(){			
-			$ingresoid=$this->limpiarCadena($_POST['ingreso_id']);
 
-			$ingreso_datos=[
-				[
-					"campo_nombre"=>"ingreso_estado",
-					"campo_marcador"=>":Estado",
-					"campo_valor"=> 'E'
-				]
-			];
-
-			$condicion=[
-				"condicion_campo"=>"ingreso_id",
-				"condicion_marcador"=>":Ingresoid",
-				"condicion_valor"=>$ingresoid
-			];
-
-			if($this->actualizarDatos("empleado_ingreso", $ingreso_datos, $condicion)){
-				$alerta=[
-					"tipo"=>"recargar",
-					"titulo"=>"Ingreso actualizado",
-					"texto"=>"El ingreso fue eliminado correctamente",
-					"icono"=>"success"
-				];
-			}else{
-				$alerta=[
-					"tipo"=>"simple",
-					"titulo"=>"Ocurrió un error inesperado",
-					"texto"=>"No hemos podido eliminar el ingreso, por favor intente nuevamente",
-					"icono"=>"error"
-				];
+        public function eliminarIngreso(){
+			$ingresoid = (int)($_POST['ingreso_id'] ?? 0);
+			$fila = $this->ejecutarConsulta("SELECT ingreso_aniomes FROM empleado_ingreso WHERE ingreso_id = :id AND ingreso_estado <> 'E'", [':id' => $ingresoid])->fetch();
+			if (!$fila) {
+				return $this->hon_error('El pago no se encuentra en el sistema.', 'Error');
 			}
-
-			return json_encode($alerta);
+			$this->ejecutarConsulta("UPDATE empleado_ingreso SET ingreso_estado = 'E' WHERE ingreso_id = :id", [':id' => $ingresoid]);
+			return json_encode(['tipo' => 'recargar', 'titulo' => 'Pago eliminado',
+			                    'texto' => 'El pago' . ($fila['ingreso_aniomes'] ? ' de ' . self::mesTexto((int)$fila['ingreso_aniomes']) : '') . ' fue eliminado.',
+			                    'icono' => 'success']);
 		}
 
-        public function BuscarIngreso($ingreso_id){		
-			$consulta_datos="SELECT ROW_NUMBER() OVER (ORDER BY ingreso_id) AS fila_numero, IFNULL(P.PAGOS_PENDIENTES, 0)PAGOS_PENDIENTES , H.* 
-				FROM empleado_ingreso H  
-				LEFT JOIN (
-					SELECT COUNT(1)PAGOS_PENDIENTES, trxh_pagoid 
-					FROM empleado_ingreso_trx
-					GROUP BY trxh_pagoid
-				)P ON P.trxh_pagoid = H.ingreso_id 
-				WHERE (H.ingreso_id = :ingreso AND H.ingreso_estado NOT IN ('E')) ORDER BY ingreso_id DESC";		
-
-
-			$datos = $this->ejecutarConsulta($consulta_datos, [':ingreso' => (int)$ingreso_id]);		
-			return $datos;
+        public function BuscarIngreso($ingreso_id){
+			return $this->ejecutarConsulta(
+				"SELECT H.* FROM empleado_ingreso H WHERE H.ingreso_id = :ingreso AND H.ingreso_estado <> 'E'",
+				[':ingreso' => (int)$ingreso_id]);
 		}
 
 		/*----------  Módulo egresos  ----------*/

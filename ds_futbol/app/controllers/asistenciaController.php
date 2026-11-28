@@ -1449,63 +1449,58 @@
 			return $datos;
 		}
 
-		public function asignarAlumno(){	
-			# Almacenando datos 			
-			$horario_id = $this->limpiarCadena($_POST['horario_id']);
-			$alumno_id = $_POST['alumno_id'];
+		/*
+		| Agrega un alumno a un horario. Un alumno tiene UN horario.
+		|
+		| ANTES no comprobaba nada: un doble clic en «Agregar» dejaba la misma
+		| fila dos o tres veces (había alumnos con el mismo horario repetido),
+		| y una petición hecha a mano podía poner a cualquiera en varios
+		| horarios. Ahora: alumno activo, horario activo, sin repetir la fila
+		| y sin un segundo horario.
+		*/
+		public function asignarAlumno(){
+			$horario_id = (int)($_POST['horario_id'] ?? 0);
+			$alumno_id  = (int)($_POST['alumno_id'] ?? 0);
+			$error = static fn (string $t) => json_encode(['tipo' => 'simple', 'titulo' => 'No se agregó', 'texto' => $t, 'icono' => 'error']);
 
-			
-			# Verificando campos obligatorios #
-			if($horario_id=="" || $alumno_id== ""){
-		    	$alerta=[
-					"tipo"=>"simple",
-					"titulo"=>"Error",
-					"texto"=>"No existe información de la asignación de horario al alumno",
-					"icono"=>"error"
-				];
-				return json_encode($alerta);       
-		    }				
-			$asignacion_horario_reg = [
-				[
-					"campo_nombre" => "asignahorario_horarioid",
-					"campo_marcador" => ":Horarioid",
-					"campo_valor" => $horario_id
-				],
-				[
-					"campo_nombre" => "asignahorario_alumnoid",
-					"campo_marcador" => ":Alumnoid",
-					"campo_valor" => $alumno_id
-				]
-			];
-			
-			$asignar_horario=$this->guardarDatos("asistencia_asignahorario",$asignacion_horario_reg);
-			
-			if($asignar_horario->rowCount()==1){
-				$alerta=[
-					"tipo"=>"recargar_directo"
-				];
-				/*	
-				$alerta=[
-					"tipo"=>"recargar",
-					"titulo"=>"Asignación correcta",
-					"texto"=>"El alumno fue agregado correctamente al horario seleccionado",
-					"icono"=>"success"
-				];
-				*/
-			}else{
-				$alerta=[
-					"tipo"=>"simple",
-					"titulo"=>"Error",
-					"texto"=>"No fue posible agregar el alumno al horario seleccionado",
-					"icono"=>"error"
-				];
+			if ($horario_id <= 0 || $alumno_id <= 0) {
+				return $error('No existe información de la asignación de horario al alumno');
 			}
-			return json_encode($alerta);			
+			$activo = (int)$this->ejecutarConsulta("SELECT COUNT(*) FROM sujeto_alumno WHERE alumno_id = :a AND alumno_estado = 'A'",
+			                                        [':a' => $alumno_id])->fetchColumn();
+			if (!$activo) {
+				return $error('El alumno no está activo.');
+			}
+			$hayHorario = (int)$this->ejecutarConsulta("SELECT COUNT(*) FROM asistencia_horario WHERE horario_id = :h AND horario_estado = 'A'",
+			                                            [':h' => $horario_id])->fetchColumn();
+			if (!$hayHorario) {
+				return $error('El horario no existe o está inactivo.');
+			}
+
+			$actuales = array_map('intval', $this->ejecutarConsulta(
+				"SELECT DISTINCT asignahorario_horarioid FROM asistencia_asignahorario WHERE asignahorario_alumnoid = :a",
+				[':a' => $alumno_id])->fetchAll(\PDO::FETCH_COLUMN));
+
+			/* Ya está en este horario (un doble clic): no se repite la fila. */
+			if (in_array($horario_id, $actuales, true)) {
+				return json_encode(['tipo' => 'recargar_directo']);
+			}
+			if ($actuales) {
+				return $error('Este alumno ya tiene horario. Para cambiarlo, quítelo de su horario actual o cámbielo en su ficha.');
+			}
+
+			$asignar = $this->ejecutarConsulta(
+				"INSERT INTO asistencia_asignahorario (asignahorario_horarioid, asignahorario_alumnoid) VALUES (:h, :a)",
+				[':h' => $horario_id, ':a' => $alumno_id]);
+			if ($asignar->rowCount() == 1) {
+				return json_encode(['tipo' => 'recargar_directo']);
+			}
+			return $error('No fue posible agregar el alumno al horario seleccionado');
 		}
 
 		public function ListaAlumnosHorario($horarioid){			
 			$tabla="";
-			$consulta_datos = "SELECT
+			$consulta_datos = "SELECT DISTINCT   /* sin las filas repetidas de un doble clic en «Agregar» */
 										A.alumno_id, A.alumno_identificacion, A.alumno_imagen,
 										A.alumno_primernombre, A.alumno_apellidopaterno,
 										CONCAT(A.alumno_primernombre, ' ',A.alumno_segundonombre) AS NOMBRES,

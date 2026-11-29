@@ -37,8 +37,14 @@
 	$ingreso = ($datos['alumno_fechaingreso'] && $datos['alumno_fechaingreso'] !== '0000-00-00')
 		? date('d/m/Y', strtotime($datos['alumno_fechaingreso'])) : '—';
 
-	/* Las marcas de asistencia, una por día, como eventos de FullCalendar. */
-	$eventosJson = $insAsistencia->CalendarioEventos($alumno);
+	/*
+	| Las marcas POR SESIÓN (2026-11-29): desde la 106 un día puede tener dos
+	| —arqueros a las 16:00 y equipo a las 17:00— y hay que ver las dos para
+	| saber si el alumno está viniendo. El calendario pinta el día con su
+	| resultado (la mejor marca, como Insights) y un punto por sesión; debajo,
+	| el detalle de cada día con hora, horario y profesor.
+	*/
+	$sesiones = $insAsistencia->sesionesAsistencia((int)$alumno);
 ?>
 <!DOCTYPE html>
 <html lang="es">
@@ -98,16 +104,15 @@
 									<?php endif; ?>
 									<div class="ds-asist__nombre">
 										<strong><?php echo $h($nombreAlumno); ?></strong>
-										<span class="text-body-secondary"><?php echo $h($datos['alumno_identificacion']); ?></span>
+										<span class="text-body-secondary"><?php echo $h($datos['alumno_identificacion']); ?> · ID <?php echo (int)$alumno; ?></span>
+										<span><span class="badge <?php echo $activo ? 'text-bg-success' : 'text-bg-secondary'; ?>"><?php echo $h($datos['estado']); ?></span></span>
 									</div>
 								</div>
 
-								<dl class="ds-asist__datos">
+								<dl class="ds-asist__datos asist-datos3">
 									<div><dt>Sede</dt><dd><?php echo $h($datos['sede_nombre'] ?? '—'); ?></dd></div>
 									<div><dt>Categoría</dt><dd><?php echo $h($datos['anio']); ?></dd></div>
-									<div><dt>Estado</dt><dd><span class="badge <?php echo $activo ? 'text-bg-success' : 'text-bg-secondary'; ?>"><?php echo $h($datos['estado']); ?></span></dd></div>
 									<div><dt>Ingreso</dt><dd><?php echo $h($ingreso); ?></dd></div>
-									<div><dt>ID</dt><dd><?php echo (int)$alumno; ?></dd></div>
 								</dl>
 
 								<?php if ($deuda['pendiente']): ?>
@@ -166,6 +171,18 @@
 							<div class="card-body ds-asist__calendario">
 								<div id="calendar"></div>
 								<p class="small text-body-secondary mb-0 mt-2" id="asist-nota"></p>
+								<p class="small text-body-secondary mb-0 mt-1 asist-leyenda">
+									<span class="asist-puntos"><i class="asist-punto asist-punto--P"></i><i class="asist-punto asist-punto--F"></i></span>
+									Un punto por sesión cuando el día tuvo más de una. Toque un día para ver su detalle.
+								</p>
+							</div>
+						</div>
+
+						<div class="card mt-3 asist-detalle">
+							<div class="card-header"><h3 class="card-title" id="asist-detalle-titulo">Detalle del mes</h3></div>
+							<div class="card-body p-0">
+								<ol class="asist-dias" id="asist-dias"></ol>
+								<p class="text-body-secondary small m-3" id="asist-dias-vacio" hidden>No hay asistencia registrada en este mes.</p>
 							</div>
 						</div>
 					</div>
@@ -195,39 +212,101 @@
 		var deuda = document.getElementById('ds-pg-deuda');
 		if (deuda && window.matchMedia('(min-width: 992px)').matches) { deuda.open = true; }
 
-		var marcas = <?php echo $eventosJson; ?>;
+		/*
+		| Las sesiones del alumno (asistenciaController::sesionesAsistencia).
+		| El día cuenta UNA vez con su mejor marca —Presente, Atraso,
+		| Justificado, Falta—, como Insights; las sesiones se ven en los
+		| puntos de la celda y en el detalle del mes.
+		*/
+		var SES = <?php echo json_encode($sesiones, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP); ?>;
+		var PRIORIDAD = { F: 1, J: 2, A: 3, P: 4 };
+		var TIPO = { P: 'PRESENTE', A: 'ATRASO', J: 'JUSTIFICADO', F: 'FALTA' };
+		var COLOR = { P: '#007bff', A: '#ffc107', J: '#6c757d', F: '#dc3545' };
+		var DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 		var TIPOS = ['PRESENTE', 'ATRASO', 'JUSTIFICADO', 'FALTA'];
 
-		/* Cada día marcado tiñe la celda entera (evento de fondo): se lee de
-		   un vistazo y cabe en un teléfono, donde «PRESENTE» escrito en una
-		   columna de 50 px salía cortado. El rótulo queda en el title. */
-		var eventos = marcas.map(function (m) {
-			return { start: m.start, allDay: true, display: 'background', color: m.color,
-			         title: m.title, classNames: ['ds-asist__marca', 'ds-asist__marca--' + String(m.title).toLowerCase()] };
+		var porDia = {};
+		SES.forEach(function (s) { (porDia[s.fecha] = porDia[s.fecha] || []).push(s); });
+		var mejor = function (lista) { return lista.reduce(function (m, s) { return (PRIORIDAD[s.marca] || 0) > (PRIORIDAD[m] || 0) ? s.marca : m; }, ''); };
+		var ymd = function (d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+		var esc = function (t) { var e = document.createElement('div'); e.textContent = String(t); return e.innerHTML; };
+
+		/* Cada día marcado tiñe la celda con su resultado (evento de fondo). */
+		var eventos = Object.keys(porDia).map(function (f) {
+			var m = mejor(porDia[f]);
+			return { start: f, allDay: true, display: 'background', color: COLOR[m] || '#6c757d',
+			         title: TIPO[m] || m, classNames: ['ds-asist__marca', 'ds-asist__marca--' + String(TIPO[m] || '').toLowerCase()] };
 		});
 
-		/* Abre en el mes actual si tiene marcas; si no, en el último mes que
-		   las tenga. Antes abría siempre en el actual y, si el alumno no había
-		   venido aún, la pantalla parecía vacía. */
+		/* Abre en el mes actual si tiene marcas; si no, en el último mes que las tenga. */
 		var hoy = new Date();
 		var mesActual = hoy.getFullYear() + '-' + String(hoy.getMonth() + 1).padStart(2, '0');
-		var ultima = marcas.reduce(function (max, m) { return m.start > max ? m.start : max; }, '');
-		var inicio = (ultima && !marcas.some(function (m) { return m.start.slice(0, 7) === mesActual; })) ? ultima : undefined;
+		var ultima = Object.keys(porDia).reduce(function (max, f) { return f > max ? f : max; }, '');
+		var inicio = (ultima && !Object.keys(porDia).some(function (f) { return f.slice(0, 7) === mesActual; })) ? ultima : undefined;
 
+		/* Una sesión, como texto: «16:00 – 17:00 · Horario arqueros · Prof. …». */
+		function quien(s) {
+			return [s.hora || 'Marca del día', s.horario, s.profesor ? (/^prof/i.test(s.profesor) ? s.profesor : 'Prof. ' + s.profesor) : ''].filter(Boolean).join(' · ');
+		}
+
+		/* KPIs (por día) y el detalle del mes (por sesión). */
 		function resumir(info) {
-			var desde = info.view.currentStart, hasta = info.view.currentEnd;
-			var cuenta = { PRESENTE: 0, ATRASO: 0, JUSTIFICADO: 0, FALTA: 0 };
-			marcas.forEach(function (m) {
-				var d = new Date(m.start + 'T00:00:00');
-				if (d >= desde && d < hasta && cuenta.hasOwnProperty(m.title)) { cuenta[m.title]++; }
+			var desde = ymd(info.view.currentStart), hasta = ymd(info.view.currentEnd);
+			var mes = ymd(info.view.calendar.getDate()).slice(0, 7);
+			var cuenta = { PRESENTE: 0, ATRASO: 0, JUSTIFICADO: 0, FALTA: 0 }, sesiones = 0, dobles = 0;
+			var diasMes = Object.keys(porDia).filter(function (f) { return f.slice(0, 7) === mes; }).sort();
+			Object.keys(porDia).forEach(function (f) {
+				if (f < desde || f >= hasta || f.slice(0, 7) !== mes) { return; }
+				var t = TIPO[mejor(porDia[f])]; if (cuenta.hasOwnProperty(t)) { cuenta[t]++; }
+				sesiones += porDia[f].length; if (porDia[f].length > 1) { dobles++; }
 			});
 			var total = TIPOS.reduce(function (s, t) { return s + cuenta[t]; }, 0);
 			TIPOS.forEach(function (t) { document.getElementById('kpi-' + t).textContent = cuenta[t]; });
 			document.getElementById('kpi-porcentaje').textContent =
 				total ? ((cuenta.PRESENTE + cuenta.ATRASO) / total * 100).toFixed(1).replace('.', ',') + ' %' : '—';
 			document.getElementById('asist-nota').textContent = total
-				? total + (total === 1 ? ' día marcado' : ' días marcados') + ' en el mes. Los atrasos cuentan como asistencia.'
+				? total + (total === 1 ? ' día marcado' : ' días marcados') + (dobles ? ' (' + sesiones + ' sesiones; ' + dobles + (dobles === 1 ? ' día con dos o más' : ' días con dos o más') + ')' : '') +
+				  '. Cada día cuenta una vez, con su mejor marca; los atrasos cuentan como asistencia.'
 				: 'No hay asistencia registrada en este mes.' + (ultima ? ' Use las flechas para ver otros meses.' : '');
+
+			/* El detalle: del día más reciente al más antiguo. */
+			var lista = document.getElementById('asist-dias');
+			lista.innerHTML = diasMes.slice().reverse().map(function (f) {
+				var d = new Date(f + 'T12:00:00'), ses = porDia[f];
+				return '<li class="asist-dia" id="asist-dia-' + f + '" data-fecha="' + f + '">' +
+					'<div class="asist-dia__fecha"><span class="asist-dia__num">' + d.getDate() + '</span><span class="asist-dia__sem">' + DIAS[d.getDay()].slice(0, 3) + '</span></div>' +
+					'<ul class="asist-dia__sesiones">' + ses.map(function (s) {
+						return '<li><span class="asist-chip asist-chip--' + esc(s.marca) + '">' + esc(s.texto) + '</span>' +
+						       '<span class="asist-dia__quien">' + esc(quien(s)) + '</span></li>';
+					}).join('') + '</ul></li>';
+			}).join('');
+			document.getElementById('asist-dias-vacio').hidden = diasMes.length > 0;
+			document.getElementById('asist-detalle-titulo').textContent = 'Detalle de ' + info.view.title;
+		}
+
+		/* Un punto por sesión en los días con más de una. */
+		function puntos(arg) {
+			var lista = porDia[ymd(arg.date)];
+			if (!lista || lista.length < 2 || arg.isOther) { return; }
+			var caja = document.createElement('div');
+			caja.className = 'asist-puntos asist-puntos--celda';
+			lista.forEach(function (s) {
+				var p = document.createElement('i');
+				p.className = 'asist-punto asist-punto--' + s.marca;
+				p.title = quien(s) + ': ' + s.texto;
+				caja.appendChild(p);
+			});
+			var marco = arg.el.querySelector('.fc-daygrid-day-frame') || arg.el;
+			marco.appendChild(caja);
+		}
+
+		/* Tocar un día: su detalle, resaltado. */
+		function verDia(fecha) {
+			var li = document.getElementById('asist-dia-' + fecha);
+			if (!li) { return; }
+			document.querySelectorAll('.asist-dia--activo').forEach(function (x) { x.classList.remove('asist-dia--activo'); });
+			li.classList.add('asist-dia--activo');
+			li.scrollIntoView({ behavior: 'smooth', block: 'center' });
 		}
 
 		var calendario = new FullCalendar.Calendar(document.getElementById('calendar'), {
@@ -240,10 +319,66 @@
 			buttonText: { today: 'Hoy' },
 			events: eventos,
 			eventDidMount: function (info) { info.el.title = info.event.title; },
+			dayCellDidMount: puntos,
+			dateClick: function (info) { verDia(info.dateStr); },
 			datesSet: resumir
 		});
 		calendario.render();
 	});
 	</script>
+	<style>
+		/* Ficha: tres datos en una fila (antes, cinco en dos columnas). */
+		@media (max-width: 991.98px) { .asist-datos3 { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; } }   /* en la columna angosta del escritorio, dos */
+		.ds-asist__nombre > span + span { margin-top: .2rem; }
+
+		/* Puntos de sesión: en la celda del calendario y en la leyenda. */
+		.asist-puntos { display: inline-flex; gap: .2rem; align-items: center; vertical-align: middle; }
+		.asist-puntos--celda { position: absolute; left: 0; right: 0; bottom: .3rem; justify-content: center; z-index: 2; pointer-events: none; }
+		.ds-asist .fc .fc-daygrid-day-frame { position: relative; }
+		.asist-punto { width: .55rem; height: .55rem; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 1.5px var(--bs-body-bg); }
+		.asist-punto--P { background: #007bff; } .asist-punto--A { background: #ffc107; }
+		.asist-punto--J { background: #6c757d; } .asist-punto--F { background: #dc3545; }
+		.asist-leyenda .asist-puntos { margin-right: .35rem; }
+		.ds-asist .fc .fc-daygrid-day { cursor: pointer; }
+
+		/* Detalle del mes: un día por fila, sus sesiones a la derecha. */
+		.asist-dias { list-style: none; margin: 0; padding: 0; }
+		.asist-dia { display: grid; grid-template-columns: 3.2rem 1fr; gap: .75rem; padding: .7rem 1rem;
+		             border-bottom: 1px solid var(--bs-border-color-translucent); scroll-margin: 5rem; transition: background .3s; }
+		.asist-dia:last-child { border-bottom: 0; }
+		.asist-dia--activo { background: var(--bs-primary-bg-subtle); }
+		.asist-dia__fecha { display: flex; flex-direction: column; align-items: center; line-height: 1.1; }
+		.asist-dia__num { font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+		.asist-dia__sem { font-size: .75rem; text-transform: uppercase; color: var(--bs-secondary-color); }
+		.asist-dia__sesiones { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+		.asist-dia__sesiones li { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; }
+		.asist-dia__quien { font-size: .85rem; color: var(--bs-secondary-color); min-width: 0; overflow-wrap: anywhere; }
+		.asist-chip { display: inline-block; min-width: 5.5rem; text-align: center; font-size: .78rem; font-weight: 700;
+		              padding: .15rem .5rem; border-radius: 999px; }
+		.asist-chip--P { background: var(--bs-primary-bg-subtle); color: var(--bs-primary-text-emphasis); }
+		.asist-chip--A { background: var(--bs-warning-bg-subtle); color: var(--bs-warning-text-emphasis); }
+		.asist-chip--J { background: var(--bs-secondary-bg-subtle); color: var(--bs-secondary-text-emphasis); }
+		.asist-chip--F { background: var(--bs-danger-bg-subtle); color: var(--bs-danger-text-emphasis); }
+
+		/* Celular: la ficha y los indicadores más bajos, para llegar antes al calendario. */
+		@media (max-width: 575.98px) {
+			.ds-asist__alumno .card-body { padding: .85rem; }
+			.ds-asist__identidad { margin-bottom: .6rem; }
+			.ds-asist__avatar { width: 3.25rem !important; height: 3.25rem !important; font-size: 1.1rem; }
+			.asist-datos3 { gap: .35rem .5rem; margin-bottom: .75rem; }
+			.asist-datos3 dd { font-size: .85rem; overflow-wrap: anywhere; }
+			.ds-asist__acciones .btn { min-height: 2.5rem; }
+			.ds-asist__resumen { grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: .4rem !important; }
+			.ds-asist__kpi { padding: .45rem .3rem !important; align-items: center; text-align: center; }
+			.ds-asist__kpi-valor { font-size: 1.1rem !important; }
+			.ds-asist__kpi-rotulo { font-size: .68rem !important; justify-content: center; flex-direction: column; gap: .15rem !important; }
+			.ds-asist__kpi--principal { padding: .55rem .75rem !important; justify-content: center; }
+			.ds-asist__kpi--principal .ds-asist__kpi-valor { font-size: 1.5rem !important; }
+			.asist-puntos--celda { bottom: .15rem; gap: .12rem; }
+			.asist-punto { width: .45rem; height: .45rem; }
+			.asist-dia { padding: .6rem .75rem; gap: .6rem; grid-template-columns: 2.6rem 1fr; }
+			.asist-chip { min-width: 5rem; }
+		}
+	</style>
   </body>
 </html>

@@ -2375,6 +2375,70 @@
 			return $datos;
 		}
 
+		/*
+		| Las marcas del alumno POR SESIÓN, para su calendario (buscarAsistencia,
+		| 2026-11-29). Desde la 106 un día puede tener dos marcas —arqueros a las
+		| 16:00 con un profesor y equipo a las 17:00 con otro— y la pantalla tiene
+		| que mostrar las dos para saber si el alumno está viniendo a cada una.
+		|
+		| Cada una: fecha, franja («1600-1700»; '' es la marca del día, de antes
+		| de la 106), la hora para mostrar, la marca (P, A, J, F) y la clase: el
+		| horario y el profesor del alumno en esa franja ese día de la semana,
+		| según sus horarios ACTUALES ('' si ya no tiene clase a esa hora).
+		*/
+		public function sesionesAsistencia(int $alumnoid): array {
+			$union = [];
+			$p = [];
+			for ($d = 1; $d <= 31; $d++) {
+				$dd = str_pad((string)$d, 2, '0', STR_PAD_LEFT);
+				$union[] = "SELECT asistencia_aniomes AS am, asistencia_franja AS franja, $d AS dia, asistencia_D$dd AS marca
+				              FROM asistencia_asistencia
+				             WHERE asistencia_alumnoid = :a$dd AND asistencia_D$dd IS NOT NULL AND asistencia_D$dd <> ''";
+				$p[":a$dd"] = $alumnoid;
+			}
+			$filas = $this->ejecutarConsulta(implode("\n UNION ALL \n", $union), $p)->fetchAll();
+
+			$txt = static fn($v) => trim(html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+			$clases = [];
+			foreach ($this->ejecutarConsulta("SELECT D.detalle_dia AS dia, HR.hora_inicio AS inicio, HR.hora_fin AS fin,
+						H.horario_nombre, H.horario_detalle, E.empleado_nombre
+					FROM asistencia_asignahorario G
+					INNER JOIN asistencia_horario H ON H.horario_id = G.asignahorario_horarioid AND H.horario_estado <> 'E'
+					INNER JOIN asistencia_horario_detalle D ON D.detalle_horarioid = H.horario_id
+					LEFT JOIN asistencia_hora HR ON HR.hora_id = D.detalle_horaid
+					LEFT JOIN sujeto_empleado E ON E.empleado_id = D.detalle_profesorid
+					WHERE G.asignahorario_alumnoid = :a", [':a' => $alumnoid])->fetchAll() as $r) {
+				$franja = self::franjaDe($r['inicio'], $r['fin']);
+				/* Un horario que se llama como su hora («16:00 - 18:00») no repite la hora: sólo su detalle. */
+				$nombre = preg_replace('/\D/', '', $txt($r['horario_nombre'])) === str_replace('-', '', $franja) ? '' : $txt($r['horario_nombre']);
+				$clases[(int)$r['dia']][$franja] = [
+					'horario'  => implode(' · ', array_filter([$nombre, $txt($r['horario_detalle'])], 'strlen')),
+					'profesor' => $txt($r['empleado_nombre']),
+				];
+			}
+
+			$NOMBRE = ['P' => 'Presente', 'A' => 'Atraso', 'J' => 'Justificado', 'F' => 'Falta'];
+			$hora = static fn(string $f) => preg_match('/^(\d\d)(\d\d)-(\d\d)(\d\d)$/', $f, $m) && $f !== '0000-0000'
+				? "$m[1]:$m[2] – $m[3]:$m[4]" : '';
+			$sesiones = [];
+			foreach ($filas as $r) {
+				$am = (int)$r['am'];
+				$y = intdiv($am, 100); $m = $am % 100; $d = (int)$r['dia'];
+				if (!checkdate($m, $d, $y)) { continue; }
+				$fecha  = sprintf('%04d-%02d-%02d', $y, $m, $d);
+				$franja = (string)$r['franja'];
+				$marca  = strtoupper((string)$r['marca']);
+				$clase  = $franja !== '' ? ($clases[(int)date('N', strtotime($fecha))][$franja] ?? null) : null;
+				$sesiones[] = [
+					'fecha' => $fecha, 'franja' => $franja, 'hora' => $hora($franja),
+					'marca' => $marca, 'texto' => $NOMBRE[$marca] ?? $marca,
+					'horario' => $clase['horario'] ?? '', 'profesor' => $clase['profesor'] ?? '',
+				];
+			}
+			/* Por fecha y hora; la marca del día (sin hora) al final del día. */
+			usort($sesiones, static fn($a, $b) => [$a['fecha'], $a['franja'] === '' ? '9' : $a['franja']] <=> [$b['fecha'], $b['franja'] === '' ? '9' : $b['franja']]);
+			return $sesiones;
+		}
 		public function CalendarioEventos($alumnoid){
 			// Consulta para obtener los eventos
 			/* Las 31 subconsultas (una por dia del mes) se generan aqui en

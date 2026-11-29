@@ -104,7 +104,6 @@ $ESTADOS = [
     'sin-clase'  => 'sin clase',
 ];
 
-$puedeRegistrar = puede('ver', 'asistencia');
 /* Se decodifica antes de escapar: limpiarHtml() guarda lo escrito ya escapado. */
 $h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8'), ENT_QUOTES, 'UTF-8');
 ?>
@@ -140,44 +139,28 @@ $h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES
         <?php else: ?>
 
             <!-- =================== Cifras del mes =================== -->
-            <div class="row g-3 mb-3">
-                <div class="col-6 col-xl-3">
-                    <div class="info-box mb-0">
-                        <span class="info-box-icon text-bg-info shadow-sm"><i class="fas fa-calendar-alt" aria-hidden="true"></i></span>
-                        <div class="info-box-content">
-                            <span class="info-box-text">Horarios</span>
-                            <span class="info-box-number"><?php echo count($horarios); ?></span>
-                        </div>
-                    </div>
+            <?php /* Fichas de una línea (2026-11-28): las info-box de AdminLTE
+                     ocupaban media pantalla del teléfono antes del calendario. */ ?>
+            <div class="ds-op__cifras mb-3">
+                <div class="ds-op__cifra ds-op__cifra--info">
+                    <i class="fas fa-calendar-alt" aria-hidden="true"></i>
+                    <span class="ds-op__cifra-n"><?php echo count($horarios); ?></span>
+                    <span class="ds-op__cifra-t"><?php echo count($horarios) === 1 ? 'Horario' : 'Horarios'; ?></span>
                 </div>
-                <div class="col-6 col-xl-3">
-                    <div class="info-box mb-0">
-                        <span class="info-box-icon text-bg-primary shadow-sm"><i class="fas fa-users" aria-hidden="true"></i></span>
-                        <div class="info-box-content">
-                            <span class="info-box-text">Alumnos a cargo</span>
-                            <span class="info-box-number"><?php echo $totalAlumnos; ?></span>
-                        </div>
-                    </div>
+                <div class="ds-op__cifra ds-op__cifra--primary">
+                    <i class="fas fa-users" aria-hidden="true"></i>
+                    <span class="ds-op__cifra-n"><?php echo $totalAlumnos; ?></span>
+                    <span class="ds-op__cifra-t">Alumnos a cargo</span>
                 </div>
-                <div class="col-6 col-xl-3">
-                    <div class="info-box mb-0">
-                        <span class="info-box-icon text-bg-success shadow-sm"><i class="fas fa-check" aria-hidden="true"></i></span>
-                        <div class="info-box-content">
-                            <span class="info-box-text">Días con asistencia</span>
-                            <span class="info-box-number"><?php echo $conRegistro; ?></span>
-                        </div>
-                    </div>
+                <div class="ds-op__cifra ds-op__cifra--success">
+                    <i class="fas fa-check" aria-hidden="true"></i>
+                    <span class="ds-op__cifra-n"><?php echo $conRegistro; ?></span>
+                    <span class="ds-op__cifra-t">Días con asistencia</span>
                 </div>
-                <div class="col-6 col-xl-3">
-                    <div class="info-box mb-0">
-                        <span class="info-box-icon shadow-sm <?php echo $pendientes ? 'text-bg-danger' : 'text-bg-secondary'; ?>">
-                            <i class="fas fa-exclamation" aria-hidden="true"></i>
-                        </span>
-                        <div class="info-box-content">
-                            <span class="info-box-text">Días sin registrar</span>
-                            <span class="info-box-number"><?php echo $pendientes; ?></span>
-                        </div>
-                    </div>
+                <div class="ds-op__cifra <?php echo $pendientes ? 'ds-op__cifra--danger' : 'ds-op__cifra--secondary'; ?>">
+                    <i class="fas fa-exclamation" aria-hidden="true"></i>
+                    <span class="ds-op__cifra-n"><?php echo $pendientes; ?></span>
+                    <span class="ds-op__cifra-t">Días sin registrar</span>
                 </div>
             </div>
 
@@ -212,72 +195,52 @@ $h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES
             </div>
 
             <!-- =================== Horarios =================== -->
+            <?php /* Fichas (2026-11-28). Sin el botón «Registrar» de cada horario,
+                     a pedido: la asistencia se toma desde Registrar asistencia,
+                     que junta en una lista a los alumnos que entrenan a la misma
+                     hora. Queda «Ver horario». */ ?>
             <h4 class="ds-op__titulo mt-4">Horarios</h4>
-            <table class="table table-hover align-middle ds-crud__tabla mb-0">
-                <thead>
-                    <tr>
-                        <th>Horario</th>
-                        <th>Días y hora</th>
-                        <?php if (!$vistaPropia): ?><th class="ds-col-opcional">Profesor</th><?php endif; ?>
-                        <th class="text-center">Alumnos</th>
-                        <th>Último registro</th>
-                        <th class="text-end"><span class="visually-hidden">Acciones</span></th>
-                    </tr>
-                </thead>
-                <tbody>
+            <div class="ds-op__horarios">
                 <?php foreach ($horarios as $fila):
                     $id     = (int)$fila['horario_id'];
                     $suyos  = $asistencia[$id] ?? [];
                     $ultimo = $suyos ? max(array_keys($suyos)) : 0;
                     $dias   = array_map('intval', array_filter(explode(',', (string)$fila['dias']), 'strlen'));
                     $sitio  = implode(' · ', array_filter([$h($fila['sede_nombre']), $h($fila['lugares'])], 'strlen'));
+                    $alumnosH = (int)$fila['alumnos'];
                 ?>
-                    <tr>
-                        <td class="ds-ficha__principal">
-                            <div class="ds-ficha__nombre"><?php echo $h($fila['horario_nombre']); ?>
-                                <?php if ($fila['horario_detalle']): ?><span class="fw-normal text-body-secondary">· <?php echo $h($fila['horario_detalle']); ?></span><?php endif; ?>
-                            </div>
-                            <?php if ($sitio !== ''): ?>
-                                <div class="ds-ficha__meta"><i class="fas fa-location-dot" aria-hidden="true"></i> <?php echo $sitio; ?></div>
-                            <?php endif; ?>
-                        </td>
-                        <td class="ds-ficha__dato" data-etiqueta="Días y hora">
+                    <article class="ds-op__horario">
+                        <div class="ds-op__horario-cab">
+                            <span class="ds-op__horario-hora"><?php echo substr((string)$fila['hora_inicio'], 0, 5); ?> – <?php echo substr((string)$fila['hora_fin'], 0, 5); ?></span>
                             <span class="ds-op__chips">
                                 <?php foreach ($dias as $d): if (!isset($nombreDia[$d])) { continue; } ?>
                                     <abbr title="<?php echo $nombreDiaLargo[$d]; ?>" class="ds-op__chip"><?php echo $nombreDia[$d]; ?></abbr>
                                 <?php endforeach; ?>
                             </span>
-                            <span class="d-block small text-body-secondary">
-                                <?php echo substr((string)$fila['hora_inicio'], 0, 5); ?> – <?php echo substr((string)$fila['hora_fin'], 0, 5); ?>
-                            </span>
-                        </td>
-                        <?php if (!$vistaPropia): ?>
-                            <td class="ds-ficha__dato ds-col-opcional" data-etiqueta="Profesor"><?php echo $h($fila['profesores'] ?? ''); ?></td>
+                        </div>
+                        <div class="ds-op__horario-nombre"><?php echo $h($fila['horario_nombre']); ?>
+                            <?php if ($fila['horario_detalle']): ?><span class="fw-normal text-body-secondary">· <?php echo $h($fila['horario_detalle']); ?></span><?php endif; ?>
+                        </div>
+                        <?php if ($sitio !== ''): ?>
+                            <div class="ds-op__horario-meta"><i class="fas fa-location-dot" aria-hidden="true"></i> <?php echo $sitio; ?></div>
                         <?php endif; ?>
-                        <td class="ds-ficha__dato text-center" data-etiqueta="Alumnos">
-                            <span class="badge rounded-pill <?php echo (int)$fila['alumnos'] ? 'text-bg-primary' : 'text-bg-secondary'; ?>"><?php echo (int)$fila['alumnos']; ?></span>
-                        </td>
-                        <td class="ds-ficha__dato" data-etiqueta="Último registro">
+                        <?php if (!$vistaPropia && !empty($fila['profesores'])): ?>
+                            <div class="ds-op__horario-meta"><i class="fas fa-user" aria-hidden="true"></i> <?php echo $h($fila['profesores']); ?></div>
+                        <?php endif; ?>
+                        <div class="ds-op__horario-pie">
+                            <span class="ds-op__horario-dato"><i class="fas fa-users" aria-hidden="true"></i> <?php echo $alumnosH . ' ' . ($alumnosH === 1 ? 'alumno' : 'alumnos'); ?></span>
                             <?php if ($ultimo): ?>
-                                <span class="text-success-emphasis"><i class="fas fa-check me-1" aria-hidden="true"></i><?php echo $ultimo . ' de ' . $nombreMes[$mesActual]; ?></span>
+                                <span class="ds-op__horario-dato text-success-emphasis"><i class="fas fa-check" aria-hidden="true"></i> Último registro: <?php echo $ultimo . ' de ' . $nombreMes[$mesActual]; ?></span>
                             <?php else: ?>
-                                <span class="text-body-secondary">Sin registro este mes</span>
+                                <span class="ds-op__horario-dato text-body-secondary"><i class="fas fa-minus" aria-hidden="true"></i> Sin registro este mes</span>
                             <?php endif; ?>
-                        </td>
-                        <td class="ds-tabla-acciones ds-ficha__acciones"><div class="ds-ficha__botones">
-                            <?php if ($puedeRegistrar): ?>
-                                <a href="<?php echo APP_URL; ?>asistenciaAlumno/<?php echo $id; ?>/" class="btn btn-primary btn-sm ds-ficha__primario">
-                                    <i class="fas fa-clipboard-check me-1" aria-hidden="true"></i>Registrar
-                                </a>
-                            <?php endif; ?>
-                            <a href="<?php echo APP_URL; ?>asistenciaVerHorario/<?php echo $id; ?>/" class="btn btn-secondary btn-sm" title="Ver el horario" aria-label="Ver el horario <?php echo $h($fila['horario_nombre']); ?>">
-                                <i class="fas fa-eye" aria-hidden="true"></i>
+                            <a href="<?php echo APP_URL; ?>asistenciaVerHorario/<?php echo $id; ?>/" class="btn btn-outline-secondary btn-sm ds-op__horario-ver" aria-label="Ver el horario <?php echo $h($fila['horario_nombre']); ?>">
+                                <i class="fas fa-eye me-1" aria-hidden="true"></i>Ver horario
                             </a>
-                        </div></td>
-                    </tr>
+                        </div>
+                    </article>
                 <?php endforeach; ?>
-                </tbody>
-            </table>
+            </div>
 
         <?php endif; ?>
     </div>

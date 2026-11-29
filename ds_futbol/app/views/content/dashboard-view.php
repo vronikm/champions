@@ -266,7 +266,8 @@
 												</div>
 												<i class="fas <?php echo $t["icono"]; ?> small-box-icon" aria-hidden="true"></i>
 												<a href="<?php echo $t["url"]; ?>"
-												   class="small-box-footer <?php echo $t["enlacePie"]; ?> link-underline-opacity-0 link-underline-opacity-50-hover">
+												   class="small-box-footer stretched-link <?php echo $t["enlacePie"]; ?> link-underline-opacity-0 link-underline-opacity-50-hover"
+												   aria-label="<?php echo htmlspecialchars($t["texto"] . ": ver detalle", ENT_QUOTES, "UTF-8"); ?>">
 													Ver detalle <i class="fas fa-arrow-circle-right ms-1"></i>
 												</a>
 											</div>

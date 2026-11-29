@@ -7,7 +7,8 @@
 | Por eso no toca el DOM: sólo IndexedDB y fetch.
 |
 | CADA MARCA se guarda en IndexedDB ANTES de enviarse, con su clave
-| usuario|horario|alumno|fecha. Así sobrevive a cerrar el navegador, a que
+| usuario|horario|franja|alumno|fecha (la franja es la sesión, «1700-1800»:
+| migración 106; las marcas de antes no la traen y el servidor la deduce). Así sobrevive a cerrar el navegador, a que
 | el teléfono mate la pestaña o a pasar horas sin señal. Sin IndexedDB
 | (navegación privada) se guarda en memoria y `persistente` es false: la
 | página avisa antes de salir con marcas sin enviar.
@@ -95,13 +96,14 @@
 		return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 	}
 
-	function clave(m) { return [m.usuario, m.horario, m.alumno, m.fecha].join('|'); }
+	function clave(m) { return [m.usuario, m.horario, m.franja || '', m.alumno, m.fecha].join('|'); }
 
 	function filtrar(lista, f) {
 		f = f || {};
 		return lista.filter(function (m) {
 			return (f.usuario == null || m.usuario === Number(f.usuario))
 				&& (f.horario == null || m.horario === Number(f.horario))
+				&& (f.franja == null || (m.franja || '') === f.franja)
 				&& (f.fecha == null || m.fecha === f.fecha);
 		});
 	}
@@ -109,7 +111,7 @@
 	/** Guarda (o corrige) una marca pendiente. Conserva la primera «anterior». */
 	function guardar(m) {
 		var reg = {
-			usuario: Number(m.usuario) || 0, horario: Number(m.horario), alumno: Number(m.alumno),
+			usuario: Number(m.usuario) || 0, horario: Number(m.horario), franja: m.franja || '', alumno: Number(m.alumno),
 			fecha: m.fecha, estado: m.estado, anterior: m.anterior || '', tomada_en: Date.now()
 		};
 		reg.clave = clave(reg);
@@ -143,7 +145,7 @@
 		datos.append('modulo_asistencia', 'asistencia_lote');
 		datos.append('ds_csrf', csrf);
 		datos.append('marcas', JSON.stringify(lista.map(function (m) {
-			return { clave: m.clave, horario: m.horario, alumno: m.alumno, fecha: m.fecha, estado: m.estado, anterior: m.anterior };
+			return { clave: m.clave, horario: m.horario, franja: m.franja || '', alumno: m.alumno, fecha: m.fecha, estado: m.estado, anterior: m.anterior };
 		})));
 		return fetch(url, { method: 'POST', body: datos, credentials: 'same-origin', cache: 'no-store' })
 			.then(function (r) {
@@ -198,7 +200,7 @@
 									if (x.resultado === 'conflicto' || x.resultado === 'rechazada') {
 										res[x.resultado === 'conflicto' ? 'conflictos' : 'rechazadas']++;
 										return quitarSiIgual(m).then(function () {
-											return almacen.put('avisos', { clave: m.clave, usuario: m.usuario, horario: m.horario, alumno: m.alumno,
+											return almacen.put('avisos', { clave: m.clave, usuario: m.usuario, horario: m.horario, franja: m.franja || '', alumno: m.alumno,
 												fecha: m.fecha, estado: m.estado, actual: x.actual || '', resultado: x.resultado, texto: x.texto || '' });
 										});
 									}

@@ -2,15 +2,17 @@
 	use app\controllers\asistenciaController;
 	$insAlumno = new asistenciaController();
 
-	$horario_id = (int)ds_id_de_url($url, 1, APP_URL . 'asistencia/');
-
-	$horario = $insAlumno->resumenHorario($horario_id);
-	if (!$horario) {
-		/* Horario inexistente o eliminado: a la lista de horarios. */
-		header("Location: " . APP_URL . 'asistencia/');
-		exit();
-	}
-	$puede = $insAlumno->puedeTomarAsistencia($horario_id);
+	/*
+	| Dos formas de abrir la toma (2026-11-28):
+	|   asistenciaAlumno/{profesor}/{franja}/  una CLASE: los alumnos de los
+	|        horarios que ese profesor dicta a esa hora, los del día de la
+	|        toma (asistenciaController::claseParaAsistencia). Es la que usa
+	|        Registrar asistencia.
+	|   asistenciaAlumno/{horario}/            un horario completo (dashboard, Hub).
+	| Cada alumno lleva su horario: con él se guarda y se valida su marca.
+	*/
+	$franja  = (string)($url[2] ?? '');
+	$esClase = preg_match('/^\d{4}-\d{4}$/', $franja) === 1;
 
 	/*
 	| La fecha. El profesor marca HOY; administración (roles 1 y 2) puede
@@ -25,7 +27,29 @@
 		$fecha = $_GET['fecha'];
 	}
 
-	$alumnos = $puede ? $insAlumno->alumnosParaAsistencia($horario_id, $fecha) : [];
+	$clase = null;
+	$profesorClase = 0;
+	$horario_id = 0;
+	if ($esClase) {
+		$profesorClase = (int)preg_replace('/\D/', '', (string)($url[1] ?? ''));
+		$clase = $insAlumno->claseParaAsistencia($profesorClase, $franja, $fecha);
+		if (!$clase) {
+			/* Clase que ya no existe (cambió el horario o la hora): a la lista. */
+			header("Location: " . APP_URL . 'asistencia/');
+			exit();
+		}
+		$puede   = $clase['puede'];
+		$alumnos = $clase['alumnos'];
+		$horariosClase = array_keys($clase['clase']['horarios']);
+	} else {
+		/* Un horario suelto (enlace del Hub): a su clase de hoy. Desde la 106
+		   la marca es por sesión (franja), y un horario puede tener varias el
+		   mismo día con profesores distintos. */
+		$horario_id = (int)ds_id_de_url($url, 1, APP_URL . 'asistencia/');
+		$destino = $insAlumno->claseDeHorario($horario_id);
+		header('Location: ' . APP_URL . ($destino ? 'asistenciaAlumno/' . $destino . '/' . ($fecha !== $hoy ? '?fecha=' . $fecha : '') : 'asistencia/'));
+		exit();
+	}
 
 	/*
 	| Al día o en mora (mismo criterio que la lista de pagos). Va aparte de
@@ -49,6 +73,13 @@
 	/* Lo que necesita el script, en JSON dentro de la página. */
 	$datosJs = [
 		'horario' => $horario_id,
+		'horarios'=> array_map('intval', $horariosClase),
+		'profesor'=> $profesorClase,
+		'franja'  => $franja,
+		/* En una clase con varios horarios, cada alumno muestra el suyo. */
+		'nombresHorario' => $esClase && count($clase['clase']['horarios']) > 1
+			? (object)array_map(static fn($hh) => html_entity_decode(trim((string)$hh['nombre'] . ($hh['detalle'] ? ' · ' . $hh['detalle'] : '')), ENT_QUOTES | ENT_HTML5, 'UTF-8'), $clase['clase']['horarios'])
+			: (object)[],
 		'fecha'   => $fecha,
 		'hoy'     => $hoy,
 		'url'     => APP_URL . 'app/ajax/asistenciaAjax.php',
@@ -65,6 +96,7 @@
 			'nombres'   => html_entity_decode((string)$a['nombres'], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
 			'categoria' => (string)$a['categoria'],
 			'marca'     => (string)$a['marca'],
+			'horario'   => (int)($a['horario'] ?? $horario_id),
 		], $alumnos),
 	];
 ?>
@@ -104,14 +136,22 @@
 					<!-- =================== El horario y la fecha =================== -->
 					<div class="card mb-3">
 						<div class="card-body ds-toma__cabecera">
+							<?php $cc = $clase['clase']; ?>
 							<div class="min-w-0">
-								<div class="ds-toma__horario"><?php echo $h($horario['horario_nombre']); ?>
-									<?php if ($horario['horario_detalle']): ?><span class="fw-normal text-body-secondary">· <?php echo $h($horario['horario_detalle']); ?></span><?php endif; ?>
+								<div class="ds-toma__horario"><?php echo $cc['inicio'] !== '' ? $h($cc['inicio'] . ' – ' . $cc['fin']) : 'Sin hora'; ?>
+									<?php if ($cc['profesor_nombre'] !== ''): ?><span class="fw-normal text-body-secondary">· <?php echo $h($cc['profesor_nombre']); ?></span><?php endif; ?>
 								</div>
-								<div class="small text-body-secondary">
-									<i class="fas fa-location-dot me-1" aria-hidden="true"></i><?php echo implode(' · ', array_filter([$h($horario['sede_nombre']), $h($horario['lugares'])], 'strlen')); ?>
-									<?php if ($horario['inicio']): ?> · <?php echo substr($horario['inicio'], 0, 5) . ' – ' . substr($horario['fin'], 0, 5); ?><?php endif; ?>
-									<?php if ($horario['dias']): ?> · <?php echo implode(' ', array_map(static fn($d) => $DIAS[(int)$d] ?? '', explode(',', $horario['dias']))); ?><?php endif; ?>
+								<ul class="toma-horarios" id="toma-horarios">
+									<?php foreach ($cc['horarios'] as $hid => $hh): ?>
+										<li data-horario="<?php echo (int)$hid; ?>" class="<?php echo in_array($hid, $clase['usados'], true) ? '' : 'toma-horarios--fuera'; ?>">
+											<strong><?php echo $h($hh['nombre']); ?></strong><?php if ($hh['detalle']): ?> <span class="text-body-secondary">· <?php echo $h($hh['detalle']); ?></span><?php endif; ?>
+											<span class="toma-horarios__datos"><?php echo implode(' ', array_map(static fn($d) => $DIAS[(int)$d] ?? '', $hh['dias'])); ?>
+												· <?php echo $h(implode(' · ', array_filter(array_merge([$hh['sede']], $hh['lugares']), 'strlen'))); ?></span>
+										</li>
+									<?php endforeach; ?>
+								</ul>
+								<div class="small text-body-secondary mt-1" id="toma-nota-dia" <?php echo $clase['dia_clase'] || count($cc['horarios']) < 2 ? 'hidden' : ''; ?>>
+									<i class="fas fa-circle-info me-1" aria-hidden="true"></i>Ese día no hay clase en esta hora: la lista trae a todos los alumnos de la clase.
 								</div>
 							</div>
 							<div class="ds-toma__fecha">
@@ -131,7 +171,7 @@
 				<?php if (!$puede): ?>
 
 					<div class="alert alert-warning">
-						<i class="fas fa-lock me-1" aria-hidden="true"></i>Este horario no es suyo ni de una de sus sedes: no puede tomar su asistencia.
+						<i class="fas fa-lock me-1" aria-hidden="true"></i><?php echo $esClase ? 'Esta clase no es suya ni de una de sus sedes' : 'Este horario no es suyo ni de una de sus sedes'; ?>: no puede tomar su asistencia.
 					</div>
 
 				<?php else: ?>
@@ -161,13 +201,13 @@
 
 					<!-- =================== La lista =================== -->
 					<ol class="ds-toma__lista list-unstyled" id="toma-lista" aria-label="Alumnos del horario"></ol>
-					<p class="text-body-secondary text-center d-none" id="toma-vacia">Este horario no tiene alumnos activos asignados.</p>
+					<p class="text-body-secondary text-center d-none" id="toma-vacia"><?php echo $esClase ? 'Esta clase no tiene alumnos activos asignados.' : 'Este horario no tiene alumnos activos asignados.'; ?></p>
 					<p class="text-body-secondary text-center d-none" id="toma-sin-resultados">Ningún alumno coincide con el filtro.</p>
 
 				<?php endif; ?>
 
 					<div class="mt-3">
-						<a href="<?php echo APP_URL; ?>asistencia/" class="btn btn-secondary"><i class="fas fa-arrow-left me-1" aria-hidden="true"></i>Volver a mis horarios</a>
+						<a href="<?php echo APP_URL; ?>asistencia/" class="btn btn-secondary"><i class="fas fa-arrow-left me-1" aria-hidden="true"></i>Volver a mis clases</a>
 					</div>
 				</div>
 			</div>
@@ -246,6 +286,9 @@
 		| avisos: conflictos o rechazos del último envío, por alumno.
 		*/
 		var alumnos = [], confirmada = {}, pend = {}, avisos = {}, fecha = D.fecha;
+		/* El horario de cada alumno: con él se guarda su marca (en una clase hay varios). */
+		var horarioDe = {};
+		var HORARIOS = (D.horarios && D.horarios.length ? D.horarios : [D.horario]).map(Number);
 		var Q = window.DSAsistencia || null;
 		var red = navigator.onLine ? 'ok' : 'sin-red';   /* ok | enviando | sin-red | sin-sesion */
 		if (!Q) {
@@ -265,7 +308,12 @@
 
 		function el(tag, clase, texto) { var e = document.createElement(tag); if (clase) e.className = clase; if (texto != null) e.textContent = texto; return e; }
 
+		/* Cuántos horarios entran en la lista de hoy: con uno solo, el rótulo sobra. */
+		var usadosAhora = 0;
 		function pintar() {
+			var vistos = {};
+			alumnos.forEach(function (a) { vistos[horarioDe[a.id]] = true; });
+			usadosAhora = Object.keys(vistos).length;
 			lista.innerHTML = '';
 			document.getElementById('toma-vacia').classList.toggle('d-none', alumnos.length > 0);
 			alumnos.forEach(function (a) {
@@ -282,6 +330,8 @@
 					meta.appendChild(chip);
 				}
 				meta.appendChild(el('span', '', a.categoria ? 'Categoría ' + a.categoria : ''));
+				var nh = (D.nombresHorario || {})[horarioDe[a.id]];
+				if (nh && usadosAhora > 1) { meta.appendChild(el('span', 'toma-alumno__horario', nh)); }
 				meta.appendChild(el('span', 'ds-toma__guardado'));
 				quien.appendChild(meta);
 				li.appendChild(quien);
@@ -407,8 +457,12 @@
 		*/
 		function leerLocal() {
 			if (!Q) { return Promise.resolve(); }
-			var f = { usuario: D.usuario, horario: D.horario, fecha: fecha };
+			var f = { usuario: D.usuario, fecha: fecha };
+			/* De esta lista: su horario y ESTA sesión. Una marca pendiente de antes del
+			   cambio no trae franja: se muestra aquí y el servidor le pone la suya. */
+			var deLaLista = function (m) { return HORARIOS.indexOf(m.horario) !== -1 && horarioDe[m.alumno] === m.horario && (!m.franja || m.franja === D.franja); };
 			return Promise.all([Q.pendientes(f), Q.avisos(f)]).then(function (r) {
+				r = [r[0].filter(deLaLista), r[1].filter(deLaLista)];
 				var antes = pend;
 				pend = {}; avisos = {};
 				r[0].forEach(function (m) { pend[m.alumno] = m.estado; });
@@ -452,7 +506,7 @@
 			delete avisos[id];
 			var anterior = confirmada[id] || '';
 			if (!Q) { return; }
-			Q.guardar({ usuario: D.usuario, horario: D.horario, alumno: Number(id), fecha: fecha, estado: estado, anterior: anterior })
+			Q.guardar({ usuario: D.usuario, horario: horarioDe[id] || D.horario, franja: D.franja, alumno: Number(id), fecha: fecha, estado: estado, anterior: anterior })
 				.then(function (reg) {
 					if (reg.pendiente) { pend[id] = estado; } else { delete pend[id]; }
 					fila(id); resumen(); enviar();
@@ -490,8 +544,8 @@
 		document.getElementById('toma-buscar').addEventListener('input', filtrar);
 
 		function cargar(lista_) {
-			alumnos = lista_; confirmada = {};
-			alumnos.forEach(function (a) { if (a.marca) confirmada[a.id] = a.marca; });
+			alumnos = lista_; confirmada = {}; horarioDe = {};
+			alumnos.forEach(function (a) { horarioDe[a.id] = Number(a.horario || D.horario); if (a.marca) confirmada[a.id] = a.marca; });
 			return leerLocal().then(pintar, pintar).then(enviar);
 		}
 
@@ -517,10 +571,17 @@
 			function cambiarFecha(nueva) {
 				if (Object.keys(pend).length) { Swal.fire({ icon: 'info', title: 'Espere', text: 'Aún hay marcas por enviar.', confirmButtonText: 'Aceptar' }); campoFecha.value = fecha; return; }
 				var datos = new FormData();
-				datos.append('modulo_asistencia', 'cargar_lista'); datos.append('horario_id', D.horario); datos.append('fecha', nueva); datos.append('ds_csrf', csrf);
+				datos.append('modulo_asistencia', 'cargar_lista'); datos.append('fecha', nueva); datos.append('ds_csrf', csrf);
+				if (D.franja) { datos.append('profesor', D.profesor); datos.append('franja', D.franja); } else { datos.append('horario_id', D.horario); }
 				fetch(D.url, { method: 'POST', body: datos, credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (j) {
 					if (!j.ok) { Swal.fire({ icon: 'error', title: 'No se pudo cargar', text: j.texto, confirmButtonText: 'Aceptar' }); campoFecha.value = fecha; return; }
 					fecha = j.fecha; cargar(j.alumnos);
+					/* Clase: qué horarios entran ese día. */
+					if (j.usados) {
+						document.querySelectorAll('#toma-horarios li').forEach(function (li) { li.classList.toggle('toma-horarios--fuera', j.usados.indexOf(Number(li.dataset.horario)) === -1); });
+						var nota = document.getElementById('toma-nota-dia');
+						if (nota) { nota.hidden = j.dia_clase || HORARIOS.length < 2; }
+					}
 					history.replaceState(null, '', location.pathname + (fecha === D.hoy ? '' : '?fecha=' + fecha));
 				}).catch(function () { Swal.fire({ icon: 'error', title: 'Sin conexión', text: 'No se pudo cargar la lista de esa fecha.', confirmButtonText: 'Aceptar' }); campoFecha.value = fecha; });
 			}
@@ -543,5 +604,13 @@
 	});
 	</script>
 	<?php endif; ?>
+	<style>
+		.toma-horarios { list-style: none; margin: .4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
+		.toma-horarios li { font-size: .85rem; padding: .35rem .55rem; border-radius: var(--bs-border-radius); background: var(--bs-tertiary-bg); }
+		.toma-horarios li.toma-horarios--fuera { opacity: .55; text-decoration: line-through; }
+		.toma-horarios__datos { display: block; color: var(--bs-secondary-color); font-size: .8rem; }
+		.toma-alumno__horario { display: inline-block; font-size: .75rem; font-weight: 600; padding: .05rem .45rem; border-radius: 999px;
+		                         background: var(--bs-info-bg-subtle); color: var(--bs-info-text-emphasis); }
+	</style>
   </body>
 </html>

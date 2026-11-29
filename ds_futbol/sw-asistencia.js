@@ -4,7 +4,8 @@
 |--------------------------------------------------------------------------
 | Se registra desde app/views/inc/pwa-asistencia.php con alcance
 | «…/ds_futbol/asistencia»: por prefijo cubre asistencia/ y
-| asistenciaAlumno/N/, y no se mete en el resto del sistema.
+| asistenciaAlumno/N/ y asistenciaAlumno/{profesor}/{franja}/ (una clase,
+| 2026-11-28), y no se mete en el resto del sistema.
 |
 | PÁGINAS (asistencia/ y asistenciaAlumno/N/): primero la red, con un
 | tiempo límite para la señal débil; si no responde, la copia guardada.
@@ -25,7 +26,7 @@
 */
 'use strict';
 
-var VERSION  = 'v1';
+var VERSION  = 'v3';   /* v2: las tomas por clase; v3: la marca por sesión (franja, migración 106) */
 var PAGINAS  = 'ds-asis-paginas-' + VERSION;
 var RECURSOS = 'ds-asis-recursos-' + VERSION;
 var ESPERA_RED = 6000;   /* ms antes de usar la copia guardada con señal débil */
@@ -40,8 +41,8 @@ function clavePagina(u) {
 	if (u.href.indexOf(BASE) !== 0) { return ''; }
 	var ruta = u.href.slice(BASE.length).split(/[?#]/)[0];
 	if (/^asistencia\/?$/.test(ruta)) { return BASE + 'asistencia/'; }
-	var m = ruta.match(/^asistenciaAlumno\/(\d+)\/?$/);
-	return m ? BASE + 'asistenciaAlumno/' + m[1] + '/' : '';
+	var m = ruta.match(/^asistenciaAlumno\/(\d+)(\/\d{4}-\d{4})?\/?$/);
+	return m ? BASE + 'asistenciaAlumno/' + m[1] + (m[2] || '') + '/' : '';
 }
 
 function esRecurso(u) {

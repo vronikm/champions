@@ -845,94 +845,210 @@
 			return $tabla;
 		}
 
-		/*----------  Horarios para tomar asistencia (vista asistencia)  ----------*/
-		/*
-		| Una fila por horario: dónde y cuándo entrena, quién lo dicta, cuántos
-		| alumnos tiene y si HOY se está tomando la asistencia. Marcado de
-		| fichas (.ds-crud): tabla en escritorio y ficha por debajo de 992 px.
+		/*==============================================================
+		| Clases para tomar asistencia (vistas asistencia y asistenciaAlumno)
+		|==============================================================
+		| Una CLASE es lo que un profesor dicta a una hora: sus franjas de
+		| asistencia_horario_detalle con la misma hora de inicio y fin, aunque
+		| sean de horarios distintos. Su lista junta a los alumnos de todos
+		| esos horarios (2026-11-28, a pedido): el profesor de las 17:00 toma
+		| en una sola lista al grupo y a los arqueros que entrenan con él.
 		|
-		| TOMA DE ASISTENCIA. La asistencia se guarda por alumno y día
-		| (asistencia_asistencia, columna asistencia_Dnn del mes), no por
-		| horario: el estado sale de cuántos alumnos ACTIVOS de la lista tienen
-		| marca hoy.
-		|   Tomada       todos marcados
-		|   En curso     algunos marcados (X de N)
-		|   Pendiente    hoy tiene clase (detalle_dia = día ISO de la semana) y nadie marcado
-		|   Sin clase    hoy no le toca
-		|   Sin alumnos  la lista está vacía
-		| Y la última fecha con marcas, para ver si el horario se lleva al día.
+		| Sólo cuentan los días y horas de ESE profesor. ANTES se listaba el
+		| horario entero en cuanto el profesor dictaba una de sus franjas: el
+		| «Personalizado», que dictan dos profesores en días distintos, salía
+		| a cada uno con los cuatro días.
 		|
-		| ANTES: una fila por cada lugar del horario (DISTINCT sobre el JOIN),
-		| sin días ni hora, y sin forma de saber si la asistencia se tomaba.
+		| El día importa: si los arqueros entrenan sólo miércoles y jueves, el
+		| lunes la lista de las 17:00 trae sólo al grupo. Un día sin clase en
+		| esa franja (o una corrección de administración en otra fecha) muestra
+		| a todos los alumnos de la clase.
 		|
-		| Rol distinto de 1 y 2: sólo los horarios que dicta $profesor_id.
+		| La marca sigue siendo del alumno y del día, y cada una viaja con el
+		| horario de su alumno: el servidor la valida como siempre
+		| (puedeTomarAsistencia, alumnoEnLista) y la cola sin conexión no cambia.
 		|
-		| Sólo sedes activas (sede_estado = 'A'): los horarios de una sede
-		| inactiva no se dictan y no deben pedir asistencia.
+		| Administración (roles 1 y 2) ve las clases de todos los profesores
+		| (y las franjas sin profesor); el resto, las suyas.
+		|
+		| Sólo horarios activos de sedes activas.
+		|
+		| URL de la toma: asistenciaAlumno/{profesor}/{franja}/, con la franja
+		| como «1700-1800». asistenciaAlumno/{horario}/ sigue sirviendo para un
+		| horario completo (dashboard, Hub).
 		*/
-		public function listarHorariosProfesor($profesor_id){
-			$parametros = [];
-			$soloProfesor = "";
-			if ($_SESSION['rol'] <> 1 && $_SESSION['rol'] <> 2) {
-				$soloProfesor = " AND H.horario_id IN (SELECT detalle_horarioid FROM asistencia_horario_detalle WHERE detalle_profesorid = :profesor)";
-				$parametros[':profesor'] = (int)$profesor_id;
-			}
 
-			$horarios = $this->ejecutarConsulta("SELECT H.horario_id, H.horario_nombre, H.horario_detalle, S.sede_nombre,
-						GROUP_CONCAT(DISTINCT L.lugar_nombre ORDER BY L.lugar_nombre SEPARATOR ', ') AS lugares,
-						GROUP_CONCAT(DISTINCT D.detalle_dia ORDER BY D.detalle_dia) AS dias,
-						MIN(HR.hora_inicio) AS inicio, MAX(HR.hora_fin) AS fin,
-						GROUP_CONCAT(DISTINCT E.empleado_nombre ORDER BY E.empleado_nombre SEPARATOR ', ') AS profesores
-					FROM asistencia_horario H
-					INNER JOIN general_sede S ON S.sede_id = H.horario_sedeid
-					INNER JOIN asistencia_horario_detalle D ON D.detalle_horarioid = H.horario_id
-					LEFT JOIN asistencia_lugar L ON L.lugar_id = D.detalle_lugarid
+		/** La franja «1700-1800» de una hora de inicio y fin; «0000-0000» sin hora. */
+		public static function franjaDe($inicio, $fin): string {
+			$f = static fn($t) => $t ? str_replace(':', '', substr((string)$t, 0, 5)) : '0000';
+			return $f($inicio) . '-' . $f($fin);
+		}
+
+		/** Varias sesiones del mismo día en una marca, en SQL: la mejor (Presente, Atraso, Justificado, Falta). */
+		public static function sqlMarcaCombinada(string $col): string {
+			return "COALESCE(ELT(MAX(FIELD($col, 'F', 'J', 'A', 'P')), 'F', 'J', 'A', 'P'), MAX($col))";
+		}
+
+		/**
+		 * La clase de un horario, «profesor/franja», para abrir su toma desde
+		 * asistenciaAlumno/{horario}/ (el enlace del Hub). La de HOY que dicta
+		 * la sesión; si no, cualquiera de hoy; si no, la que dicta la sesión;
+		 * si no, la primera. null si el horario no tiene franjas activas.
+		 */
+		public function claseDeHorario(int $horarioId): ?string {
+			$filas = $this->ejecutarConsulta("SELECT COALESCE(D.detalle_profesorid, 0) AS profesor, D.detalle_dia AS dia,
+						HR.hora_inicio AS inicio, HR.hora_fin AS fin
+					FROM asistencia_horario_detalle D
+					INNER JOIN asistencia_horario H ON H.horario_id = D.detalle_horarioid AND H.horario_estado = 'A'
 					LEFT JOIN asistencia_hora HR ON HR.hora_id = D.detalle_horaid
-					LEFT JOIN sujeto_empleado E ON E.empleado_id = D.detalle_profesorid
-					WHERE H.horario_estado <> 'E'
-					  AND S.sede_estado = 'A'" . $soloProfesor . "
-					GROUP BY H.horario_id, H.horario_nombre, H.horario_detalle, S.sede_nombre
-					ORDER BY S.sede_nombre, inicio, H.horario_nombre", $parametros)->fetchAll();
+					WHERE D.detalle_horarioid = :h
+					ORDER BY D.detalle_dia, HR.hora_inicio", [':h' => $horarioId])->fetchAll();
+			if (!$filas) { return null; }
+			$hoy = (int)date('N');
+			$emp = (int)empleado_actual();
+			$criterios = [
+				static fn($r) => (int)$r['dia'] === $hoy && (int)$r['profesor'] === $emp,
+				static fn($r) => (int)$r['dia'] === $hoy,
+				static fn($r) => (int)$r['profesor'] === $emp,
+				static fn($r) => true,
+			];
+			foreach ($criterios as $c) {
+				foreach ($filas as $r) {
+					if ($c($r)) { return (int)$r['profesor'] . '/' . self::franjaDe($r['inicio'], $r['fin']); }
+				}
+			}
+			return null;
+		}
 
-			/* Alumnos activos de cada lista, cuántos tienen marca hoy y la última fecha marcada.
-			   La columna del día sale de date('d'): un entero, no del usuario. */
-			$columnaHoy = 'asistencia_D' . date('d');
-			$toma = [];
-			foreach ($this->ejecutarConsulta("SELECT AH.asignahorario_horarioid AS horario, COUNT(DISTINCT A.alumno_id) AS alumnos,
-						COUNT(DISTINCT CASE WHEN AA.$columnaHoy IS NOT NULL THEN A.alumno_id END) AS hoy
+		/** ¿Ve las clases de todos los profesores? */
+		private function veTodasLasClases(): bool {
+			return in_array((int)($_SESSION['rol'] ?? 0), [1, 2], true);
+		}
+
+		/**
+		 * Las franjas de los horarios activos, de un profesor (null: de todos;
+		 * 0: las que no tienen profesor), ya agrupadas en clases.
+		 *
+		 * [clave => ['profesor', 'profesor_nombre', 'inicio', 'fin', 'franja',
+		 *            'dias' => [1..7], 'horarios' => [id => ['nombre', 'detalle',
+		 *            'sede', 'lugares' => [], 'dias' => []]]]]
+		 */
+		private function clasesDe(?int $profesor): array {
+			$filtro = '';
+			$p = [];
+			if ($profesor !== null) {
+				$filtro = $profesor > 0 ? ' AND D.detalle_profesorid = :p' : ' AND D.detalle_profesorid IS NULL';
+				if ($profesor > 0) { $p[':p'] = $profesor; }
+			}
+			$filas = $this->ejecutarConsulta("SELECT COALESCE(D.detalle_profesorid, 0) AS profesor, E.empleado_nombre AS profesor_nombre,
+						HR.hora_inicio AS inicio, HR.hora_fin AS fin, D.detalle_dia AS dia,
+						H.horario_id, H.horario_nombre, H.horario_detalle, S.sede_nombre, L.lugar_nombre
+					FROM asistencia_horario_detalle D
+					INNER JOIN asistencia_horario H ON H.horario_id = D.detalle_horarioid AND H.horario_estado = 'A'
+					INNER JOIN general_sede S ON S.sede_id = H.horario_sedeid AND S.sede_estado = 'A'
+					LEFT JOIN asistencia_hora HR ON HR.hora_id = D.detalle_horaid
+					LEFT JOIN asistencia_lugar L ON L.lugar_id = D.detalle_lugarid
+					LEFT JOIN sujeto_empleado E ON E.empleado_id = D.detalle_profesorid
+					WHERE 1 = 1" . $filtro . "
+					ORDER BY HR.hora_inicio, HR.hora_fin, E.empleado_nombre, H.horario_nombre, D.detalle_dia", $p)->fetchAll();
+
+			$clases = [];
+			foreach ($filas as $f) {
+				$franja = self::franjaDe($f['inicio'], $f['fin']);
+				$clave  = (int)$f['profesor'] . '/' . $franja;
+				$c = &$clases[$clave];
+				$c ??= ['profesor' => (int)$f['profesor'], 'profesor_nombre' => (string)$f['profesor_nombre'],
+				        'inicio' => $f['inicio'] ? substr((string)$f['inicio'], 0, 5) : '', 'fin' => $f['fin'] ? substr((string)$f['fin'], 0, 5) : '',
+				        'franja' => $franja, 'dias' => [], 'horarios' => []];
+				$id = (int)$f['horario_id'];
+				$c['horarios'][$id] ??= ['nombre' => (string)$f['horario_nombre'], 'detalle' => (string)$f['horario_detalle'],
+				                         'sede' => (string)$f['sede_nombre'], 'lugares' => [], 'dias' => []];
+				$dia = (int)$f['dia'];
+				if ($dia >= 1 && $dia <= 7) {
+					$c['dias'][$dia] = $dia;
+					$c['horarios'][$id]['dias'][$dia] = $dia;
+				}
+				if ($f['lugar_nombre'] !== null && $f['lugar_nombre'] !== '') { $c['horarios'][$id]['lugares'][(string)$f['lugar_nombre']] = true; }
+				unset($c);
+			}
+			foreach ($clases as &$c) {
+				ksort($c['dias']);
+				foreach ($c['horarios'] as &$h) { ksort($h['dias']); $h['lugares'] = array_keys($h['lugares']); }
+				unset($h);
+			}
+			unset($c);
+			return $clases;
+		}
+
+		/** Los horarios de la clase que tienen clase ese día de la semana (1 = lunes). */
+		private static function horariosDelDia(array $clase, int $dia): array {
+			return array_keys(array_filter($clase['horarios'], static fn($h) => isset($h['dias'][$dia])));
+		}
+
+		/**
+		 * Las clases de la sesión con el estado de la toma de HOY, de lo que
+		 * hay que atender primero (en curso, pendiente) a lo último (sin clase).
+		 *
+		 *   Tomada       todos los alumnos de hoy marcados
+		 *   En curso     algunos marcados (X de N)
+		 *   Pendiente    hoy hay clase y nadie marcado
+		 *   Sin clase    hoy no le toca
+		 *   Sin alumnos  la lista está vacía
+		 */
+		public function clasesParaAsistencia(int $empleado): array {
+			$clases = $this->clasesDe($this->veTodasLasClases() ? null : $empleado);
+			$this->resumenToma = ['tomada' => 0, 'curso' => 0, 'pendiente' => 0];
+			if (!$clases) { return []; }
+
+			$ids = [];
+			foreach ($clases as $c) { foreach (array_keys($c['horarios']) as $id) { $ids[$id] = $id; } }
+			$en = implode(',', array_map('intval', $ids));   /* enteros: se pueden escribir en la consulta */
+
+			/* Alumnos activos de cada horario. */
+			$alumnos = [];
+			foreach ($this->ejecutarConsulta("SELECT DISTINCT AH.asignahorario_horarioid AS horario, A.alumno_id AS alumno
 					FROM asistencia_asignahorario AH
 					INNER JOIN sujeto_alumno A ON A.alumno_id = AH.asignahorario_alumnoid AND A.alumno_estado = 'A'
-					LEFT JOIN asistencia_asistencia AA ON AA.asistencia_alumnoid = A.alumno_id AND AA.asistencia_aniomes = :aniomes
-					GROUP BY AH.asignahorario_horarioid", [':aniomes' => (int)date('Ym')])->fetchAll() as $t) {
-				$toma[(int)$t['horario']] = ['alumnos' => (int)$t['alumnos'], 'hoy' => (int)$t['hoy'], 'ultima' => ''];
+					WHERE AH.asignahorario_horarioid IN ($en)")->fetchAll() as $r) {
+				$alumnos[(int)$r['horario']][(int)$r['alumno']] = true;
 			}
+			/* En qué sesiones (franjas) tiene marca hoy cada alumno (106): la de
+			   las 16:00 no cuenta como tomada la clase de las 17:00. La columna
+			   sale de date('d'). */
+			$columnaHoy = 'asistencia_D' . date('d');
+			$marcadoHoy = [];
+			foreach ($this->ejecutarConsulta("SELECT asistencia_alumnoid AS alumno, asistencia_franja AS franja
+					FROM asistencia_asistencia
+					WHERE asistencia_aniomes = :aniomes AND $columnaHoy IS NOT NULL AND $columnaHoy <> ''",
+					[':aniomes' => (int)date('Ym')])->fetchAll() as $r) {
+				$marcadoHoy[(int)$r['alumno']][(string)$r['franja']] = true;
+			}
+			$ultima = [];
 			foreach ($this->ejecutarConsulta("SELECT AH.asignahorario_horarioid AS horario, MAX(V.dia_fecha) AS ultima
 					FROM asistencia_asignahorario AH
 					INNER JOIN sujeto_alumno A ON A.alumno_id = AH.asignahorario_alumnoid AND A.alumno_estado = 'A'
 					INNER JOIN insights_v_asistencia_dia V ON V.dia_alumnoid = A.alumno_id
+					WHERE AH.asignahorario_horarioid IN ($en)
 					GROUP BY AH.asignahorario_horarioid")->fetchAll() as $u) {
-				if (isset($toma[(int)$u['horario']])) { $toma[(int)$u['horario']]['ultima'] = (string)$u['ultima']; }
+				$ultima[(int)$u['horario']] = (string)$u['ultima'];
 			}
 
-			$h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8'), ENT_QUOTES, 'UTF-8');
-			$hora = static fn($t) => $t ? substr((string)$t, 0, 5) : '';
-			$LETRAS = [1 => ['L', 'Lunes'], 2 => ['M', 'Martes'], 3 => ['X', 'Miércoles'], 4 => ['J', 'Jueves'], 5 => ['V', 'Viernes'], 6 => ['S', 'Sábado'], 7 => ['D', 'Domingo']];
-			$hoyIso = (int)date('N');
+			$hoy = (int)date('N');
+			$lista = [];
+			foreach ($clases as $c) {
+				$delDia = self::horariosDelDia($c, $hoy);
+				$claseHoy = (bool)$delDia;
+				$usar = $delDia ?: array_keys($c['horarios']);
+				$marcas = [];
+				foreach ($usar as $id) { foreach (array_keys($alumnos[$id] ?? []) as $a) { $marcas[$a] = isset($marcadoHoy[$a][$c['franja']]); } }
+				$total = count($marcas);
+				$hechas = count(array_filter($marcas));
 
-			$this->resumenToma = ['tomada' => 0, 'curso' => 0, 'pendiente' => 0];
-			$tabla = "";
-			foreach ($horarios as $r) {
-				$id   = (int)$r['horario_id'];
-				$dias = array_map('intval', array_filter(explode(',', (string)$r['dias']), 'strlen'));
-				$t    = $toma[$id] ?? ['alumnos' => 0, 'hoy' => 0, 'ultima' => ''];
-				$claseHoy = in_array($hoyIso, $dias, true);
-
-				/* Estado de la toma de hoy y su prioridad para ordenar (lo que hay que atender, primero). */
-				if ($t['alumnos'] === 0) {
+				if ($total === 0) {
 					[$clave, $texto, $color, $prioridad] = ['sin-alumnos', 'Sin alumnos', 'text-bg-light', 5];
-				} elseif ($t['hoy'] >= $t['alumnos']) {
+				} elseif ($hechas >= $total) {
 					[$clave, $texto, $color, $prioridad] = ['tomada', 'Tomada hoy', 'text-bg-success', 3];
-				} elseif ($t['hoy'] > 0) {
+				} elseif ($hechas > 0) {
 					[$clave, $texto, $color, $prioridad] = ['curso', 'En curso', 'text-bg-warning', 1];
 				} elseif ($claseHoy) {
 					[$clave, $texto, $color, $prioridad] = ['pendiente', 'Pendiente', 'text-bg-danger', 2];
@@ -941,43 +1057,64 @@
 				}
 				if (isset($this->resumenToma[$clave])) { $this->resumenToma[$clave]++; }
 
-				$detalleToma = $t['hoy'] > 0
-					? $t['hoy'] . ' de ' . $t['alumnos'] . ' marcados'
-					: ($t['ultima'] !== '' ? 'Última: ' . date('d/m/Y', strtotime($t['ultima'])) : ($t['alumnos'] > 0 ? 'Nunca se ha tomado' : ''));
-				$barra = $t['hoy'] > 0
-					? '<span class="ds-pagos__barra ms-1" aria-hidden="true"><span style="width:' . min(100, round($t['hoy'] / $t['alumnos'] * 100)) . '%" class="' . ($clave === 'tomada' ? 'bg-success' : 'bg-warning') . '"></span></span>'
-					: '';
-				$celdaToma = '<span class="badge ' . $color . ' ds-toma__estado" data-toma="' . $clave . '">' . $texto . '</span>' . $barra
-					. ($detalleToma !== '' ? '<span class="d-block small text-body-secondary">' . $detalleToma . '</span>' : '');
-
-				/* Días (hoy resaltado) y hora. */
-				$chips = '';
-				foreach ($dias as $d) {
-					if (!isset($LETRAS[$d])) { continue; }
-					$chips .= '<abbr title="' . $LETRAS[$d][1] . '" class="ds-toma__dia' . ($d === $hoyIso ? ' ds-toma__dia--hoy' : '') . '">' . $LETRAS[$d][0] . '</abbr>';
+				$ult = '';
+				foreach (array_keys($c['horarios']) as $id) { if (($ultima[$id] ?? '') > $ult) { $ult = $ultima[$id]; } }
+				foreach ($c['horarios'] as $id => &$h) {
+					$h['alumnos'] = count($alumnos[$id] ?? []);
+					$h['hoy'] = isset($h['dias'][$hoy]);
 				}
-				$rango = $hora($r['inicio']) !== '' ? $hora($r['inicio']) . ' – ' . $hora($r['fin']) : '';
+				unset($h);
 
-				$tabla .= '
-					<tr>
-						<td class="ds-ficha__principal" data-order="' . $h($r['sede_nombre'] . ' ' . $r['inicio'] . ' ' . $r['horario_nombre']) . '">
-							<div class="ds-ficha__nombre">' . $h($r['horario_nombre']) . ' <span class="fw-normal text-body-secondary">· ' . $h($r['horario_detalle']) . '</span></div>
-							<div class="ds-ficha__meta"><i class="fas fa-location-dot" aria-hidden="true"></i> ' . $h($r['sede_nombre']) . ($r['lugares'] ? ' · ' . $h($r['lugares']) : '') . '</div>
-						</td>
-						<td class="ds-ficha__dato" data-etiqueta="Días y hora" data-order="' . ($claseHoy ? '0' : '1') . $h($r['inicio']) . '"><span class="ds-toma__dias">' . $chips . '</span>'
-							. ($rango !== '' ? '<span class="d-block small text-body-secondary">' . $rango . '</span>' : '') . '</td>
-						<td class="ds-ficha__dato ds-col-opcional" data-etiqueta="Profesor">' . ($r['profesores'] ? $h($r['profesores']) : '<span class="text-body-secondary">Sin asignar</span>') . '</td>
-						<td class="ds-ficha__dato" data-etiqueta="Alumnos en lista" data-order="' . $t['alumnos'] . '">' . $t['alumnos'] . '</td>
-						<td class="ds-ficha__dato" data-etiqueta="Toma de asistencia" data-order="' . $prioridad . $h($r['inicio']) . '">' . $celdaToma . '</td>
-						<td class="ds-tabla-acciones ds-ficha__acciones"><div class="ds-ficha__botones">
-							<a href="' . APP_URL . 'asistenciaAlumno/' . $id . '/" class="btn btn-primary btn-sm ds-ficha__primario"><i class="fas fa-clipboard-check me-1" aria-hidden="true"></i>' . ($clave === 'tomada' ? 'Revisar asistencia' : 'Tomar asistencia') . '</a>
-						</div></td>
-					</tr>';
+				$lista[] = $c + [
+					'hoy_clase' => $claseHoy, 'alumnos' => $total, 'marcados' => $hechas, 'ultima' => $ult,
+					'estado' => $clave, 'estado_texto' => $texto, 'estado_color' => $color, 'prioridad' => $prioridad,
+					'url' => APP_URL . 'asistenciaAlumno/' . $c['profesor'] . '/' . $c['franja'] . '/',
+					'horarios_ids' => array_keys($c['horarios']),
+				];
 			}
-			return $tabla;
+			usort($lista, static fn($a, $b) => [$a['prioridad'], $a['inicio'], $a['profesor_nombre']] <=> [$b['prioridad'], $b['inicio'], $b['profesor_nombre']]);
+			return $lista;
 		}
 
-		/** Cuántos horarios están Tomada / En curso / Pendiente hoy, del último listarHorariosProfesor(). */
+		/**
+		 * Una clase para tomar su asistencia en una fecha, o null si no existe.
+		 *
+		 *   clase      la de clasesDe(), con sus horarios y días
+		 *   puede      ¿puede la sesión tomarla? (puedeTomarAsistencia en alguno)
+		 *   dia_clase  ¿hay clase ese día? Si no, la lista trae a todos
+		 *   usados     los horarios cuyos alumnos van en la lista
+		 *   alumnos    los de alumnosParaAsistencia, sin repetir, cada uno con su 'horario'
+		 */
+		public function claseParaAsistencia(int $profesor, string $franja, string $fecha): ?array {
+			if (!preg_match('/^\d{4}-\d{4}$/', $franja)) { return null; }
+			$clases = $this->clasesDe($profesor);
+			$clase = $clases[$profesor . '/' . $franja] ?? null;
+			if (!$clase) { return null; }
+
+			$permitidos = array_values(array_filter(array_keys($clase['horarios']), fn($id) => $this->puedeTomarAsistencia($id)));
+			$r = ['clase' => $clase, 'puede' => (bool)$permitidos, 'dia_clase' => false, 'usados' => [], 'alumnos' => []];
+			if (!$permitidos) { return $r; }
+
+			$t = strtotime($fecha);
+			$delDia = $t !== false ? array_values(array_intersect(self::horariosDelDia($clase, (int)date('N', $t)), $permitidos)) : [];
+			$r['dia_clase'] = (bool)$delDia;
+			$r['usados'] = $delDia ?: $permitidos;
+
+			$vistos = [];
+			foreach ($r['usados'] as $id) {
+				foreach ($this->alumnosParaAsistencia($id, $fecha, $franja) as $a) {
+					$aid = (int)$a['alumno_id'];
+					if (isset($vistos[$aid])) { continue; }   /* en dos horarios de la misma clase: una vez */
+					$vistos[$aid] = true;
+					$r['alumnos'][] = $a + ['horario' => $id];
+				}
+			}
+			usort($r['alumnos'], static fn($a, $b) => [mb_strtolower((string)$a['apellidos']), mb_strtolower((string)$a['nombres'])]
+			                                          <=> [mb_strtolower((string)$b['apellidos']), mb_strtolower((string)$b['nombres'])]);
+			return $r;
+		}
+
+		/** Cuántas clases están Tomada / En curso / Pendiente hoy, del último clasesParaAsistencia(). */
 		public array $resumenToma = ['tomada' => 0, 'curso' => 0, 'pendiente' => 0];
 
 		public function actualizarLugarControlador(){			
@@ -1874,8 +2011,12 @@
 		|     (no futuros).
 		|==============================================================*/
 
-		/** Los alumnos activos del horario con su marca del día ('' si no la tiene). */
-		public function alumnosParaAsistencia(int $horarioId, string $fecha): array {
+		/**
+		 * Los alumnos activos del horario con su marca del día en ESA sesión
+		 * (franja), '' si no la tienen. Desde la 106 la marca es por sesión:
+		 * la de otra hora del mismo día no cuenta aquí.
+		 */
+		public function alumnosParaAsistencia(int $horarioId, string $fecha, string $franja): array {
 			$t = strtotime($fecha);
 			if ($t === false) { return []; }
 			$columna = 'asistencia_D' . date('d', $t);      /* un entero de date(), no del usuario */
@@ -1887,8 +2028,8 @@
 					FROM (SELECT DISTINCT asignahorario_alumnoid FROM asistencia_asignahorario WHERE asignahorario_horarioid = :horario) H
 					INNER JOIN sujeto_alumno A ON A.alumno_id = H.asignahorario_alumnoid AND A.alumno_estado = 'A'
 					LEFT JOIN (SELECT asistencia_alumnoid, MAX(NULLIF($columna, '')) AS marca FROM asistencia_asistencia
-					            WHERE asistencia_aniomes = :aniomes GROUP BY asistencia_alumnoid) E ON E.asistencia_alumnoid = A.alumno_id
-					ORDER BY apellidos, nombres", [':horario' => $horarioId, ':aniomes' => (int)date('Ym', $t)])->fetchAll();
+					            WHERE asistencia_aniomes = :aniomes AND asistencia_franja = :franja GROUP BY asistencia_alumnoid) E ON E.asistencia_alumnoid = A.alumno_id
+					ORDER BY apellidos, nombres", [':horario' => $horarioId, ':aniomes' => (int)date('Ym', $t), ':franja' => $franja])->fetchAll();
 		}
 
 		/*
@@ -2012,21 +2153,59 @@
 			return $f;
 		}
 
-		/** Lista del horario para una fecha, en JSON (cambio de fecha sin recargar). */
+		/**
+		 * Lista de una clase (profesor + franja, ver claseParaAsistencia) para
+		 * una fecha, en JSON: el cambio de fecha de administración sin recargar.
+		 * Cada alumno lleva su horario. La toma de un horario sin franja ya no
+		 * existe (asistenciaAlumno/{horario}/ lleva a su clase).
+		 */
 		public function listaAsistenciaJson(): string {
-			$horario = (int)($_POST['horario_id'] ?? 0);
-			$fecha   = $this->fechaDeMarca((string)($_POST['fecha'] ?? ''));
-			if ($horario <= 0 || !$this->puedeTomarAsistencia($horario)) {
-				return json_encode(['ok' => false, 'texto' => 'No puede tomar asistencia en este horario.']);
+			$fecha  = $this->fechaDeMarca((string)($_POST['fecha'] ?? ''));
+			$franja = (string)($_POST['franja'] ?? '');
+			if ($franja === '') {
+				return json_encode(['ok' => false, 'texto' => 'Esta página es de una versión anterior: vuelva a Registrar asistencia y abra la clase.'], JSON_UNESCAPED_UNICODE);
 			}
-			if ($fecha === '') {
-				return json_encode(['ok' => false, 'texto' => 'Esa fecha no se puede registrar.']);
+			if ($fecha === '') { return json_encode(['ok' => false, 'texto' => 'Esa fecha no se puede registrar.'], JSON_UNESCAPED_UNICODE); }
+			$c = $this->claseParaAsistencia((int)($_POST['profesor'] ?? 0), $franja, $fecha);
+			if (!$c || !$c['puede']) {
+				return json_encode(['ok' => false, 'texto' => 'No puede tomar asistencia en esta clase.'], JSON_UNESCAPED_UNICODE);
 			}
 			$h = static fn($v) => html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-			return json_encode(['ok' => true, 'fecha' => $fecha, 'alumnos' => array_map(static fn($a) => [
-				'id' => (int)$a['alumno_id'], 'apellidos' => $h($a['apellidos']), 'nombres' => $h($a['nombres']),
-				'categoria' => (string)$a['categoria'], 'marca' => (string)$a['marca'],
-			], $this->alumnosParaAsistencia($horario, $fecha))], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+			return json_encode(['ok' => true, 'fecha' => $fecha, 'dia_clase' => $c['dia_clase'], 'usados' => $c['usados'],
+				'alumnos' => array_map(static fn($a) => [
+					'id' => (int)$a['alumno_id'], 'apellidos' => $h($a['apellidos']), 'nombres' => $h($a['nombres']),
+					'categoria' => (string)$a['categoria'], 'marca' => (string)$a['marca'], 'horario' => (int)$a['horario'],
+				], $c['alumnos'])], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+		}
+
+		/**
+		 * La franja de una marca, comprobada (2026-11-28, migración 106).
+		 *
+		 * Con franja: tiene que ser una de las del horario; si no, null (la
+		 * marca se rechaza). Sin franja —una página o una cola del celular de
+		 * antes de este cambio—: la única franja que tiene el horario ese día
+		 * de la semana; si tiene varias o ninguna, '' (marca del día, como
+		 * antes).
+		 */
+		private function franjaDeMarca(int $horario, string $franja, string $fecha): ?string {
+			static $cache = [];
+			if (!isset($cache[$horario])) {
+				$cache[$horario] = [];
+				foreach ($this->ejecutarConsulta("SELECT D.detalle_dia AS dia, HR.hora_inicio AS inicio, HR.hora_fin AS fin
+						FROM asistencia_horario_detalle D
+						LEFT JOIN asistencia_hora HR ON HR.hora_id = D.detalle_horaid
+						WHERE D.detalle_horarioid = :h", [':h' => $horario])->fetchAll() as $r) {
+					$cache[$horario][self::franjaDe($r['inicio'], $r['fin'])][(int)$r['dia']] = true;
+				}
+			}
+			$franjas = $cache[$horario];
+			if ($franja !== '') {
+				return preg_match('/^\d{4}-\d{4}$/', $franja) && isset($franjas[$franja]) ? $franja : null;
+			}
+			$t = strtotime($fecha);
+			$dia = $t !== false ? (int)date('N', $t) : 0;
+			$delDia = array_keys(array_filter($franjas, static fn($dias) => isset($dias[$dia])));
+			return count($delDia) === 1 ? (string)$delDia[0] : '';
 		}
 
 		public function registro_asistencia(){
@@ -2044,8 +2223,10 @@
 				return $error("No puede tomar asistencia en este horario.");
 			}
 			if (!$this->alumnoEnLista($horario, $alumno_id)) { return $error("El alumno no está en la lista de este horario."); }
+			$franja = $this->franjaDeMarca($horario, (string)($_POST['franja'] ?? ''), $fecha);
+			if ($franja === null) { return $error("Esa hora no es de este horario."); }
 
-			if (!$this->guardarMarca($alumno_id, $fecha, $estado)) { return $error("No se pudo guardar la asistencia, intente de nuevo."); }
+			if (!$this->guardarMarca($alumno_id, $fecha, $franja, $estado)) { return $error("No se pudo guardar la asistencia, intente de nuevo."); }
 
 			return json_encode(["ok" => true, "icono" => "success", "estado" => $estado, "alumno_id" => $alumno_id, "fecha" => $fecha,
 				"texto" => "Asistencia guardada"], JSON_UNESCAPED_UNICODE);
@@ -2059,41 +2240,33 @@
 				[':horario' => $horario, ':alumno' => $alumno])->fetchColumn() > 0;
 		}
 
-		/**
-		 * La marca que hoy tiene el alumno ese día, o ''. Se lee igual que
-		 * la lista (alumnosParaAsistencia): la mayor entre las filas del mes.
-		 */
-		private function marcaActual(int $alumno, string $fecha): string {
+		/** La marca que hoy tiene el alumno ese día en esa sesión (franja), o ''. */
+		private function marcaActual(int $alumno, string $fecha, string $franja): string {
 			$t = strtotime($fecha);
 			$columna = 'asistencia_D' . date('d', $t);      /* un entero de date(), no del usuario */
 			return (string)$this->ejecutarConsulta("SELECT COALESCE(MAX(NULLIF($columna, '')), '') FROM asistencia_asistencia
-					WHERE asistencia_alumnoid = :alumno AND asistencia_aniomes = :aniomes",
-				[':alumno' => $alumno, ':aniomes' => (int)date('Ym', $t)])->fetchColumn();
+					WHERE asistencia_alumnoid = :alumno AND asistencia_aniomes = :aniomes AND asistencia_franja = :franja",
+				[':alumno' => $alumno, ':aniomes' => (int)date('Ym', $t), ':franja' => $franja])->fetchColumn();
 		}
 
 		/**
-		 * Escribe la marca de un alumno en un día: la fila del mes en
-		 * asistencia_asistencia (la crea si no existe) y su columna Dnn.
+		 * Escribe la marca de un alumno en un día y una sesión: la fila del
+		 * mes y la franja en asistencia_asistencia (la crea si no existe; clave
+		 * única uq_asistencia_sesion, migración 106) y su columna Dnn.
 		 */
-		private function guardarMarca(int $alumno, string $fecha, string $estado): bool {
-			$t       = strtotime($fecha);
-			$aniomes = date('Ym', $t);
-			$dia     = 'asistencia_D' . date('d', $t);
-
-			$datos = $this->ejecutarConsulta("SELECT asistencia_id FROM asistencia_asistencia WHERE asistencia_alumnoid = :alumno AND asistencia_aniomes = :aniomes ORDER BY asistencia_id LIMIT 1",
-				[':alumno' => $alumno, ':aniomes' => $aniomes])->fetch();
-			if (!$datos) {
-				return $this->guardarDatos("asistencia_asistencia", [
-					["campo_nombre" => "asistencia_alumnoid", "campo_marcador" => ":Alumnoid", "campo_valor" => $alumno],
-					["campo_nombre" => "asistencia_aniomes",  "campo_marcador" => ":Aniomes",  "campo_valor" => $aniomes],
-					["campo_nombre" => $dia,                  "campo_marcador" => ":Estado",   "campo_valor" => $estado],
-				])->rowCount() > 0;
+		private function guardarMarca(int $alumno, string $fecha, string $franja, string $estado): bool {
+			$t   = strtotime($fecha);
+			$dia = 'asistencia_D' . date('d', $t);      /* un entero de date(), no del usuario */
+			try {
+				/* Un UPDATE que no cambia nada (la misma marca otra vez) también es un éxito. */
+				$this->ejecutarConsulta("INSERT INTO asistencia_asistencia (asistencia_alumnoid, asistencia_aniomes, asistencia_franja, $dia)
+						VALUES (:alumno, :aniomes, :franja, :estado)
+						ON DUPLICATE KEY UPDATE $dia = VALUES($dia)",
+					[':alumno' => $alumno, ':aniomes' => (int)date('Ym', $t), ':franja' => $franja, ':estado' => $estado]);
+				return true;
+			} catch (\Throwable $e) {
+				return false;
 			}
-			/* actualizarDatos devuelve el statement: un UPDATE que no cambia
-			   nada (la misma marca otra vez) también es un éxito. */
-			return (bool)$this->actualizarDatos("asistencia_asistencia",
-				[["campo_nombre" => $dia, "campo_marcador" => ":Estado", "campo_valor" => $estado]],
-				["condicion_campo" => "asistencia_id", "condicion_marcador" => ":Asistencia_id", "condicion_valor" => $datos['asistencia_id']]);
 		}
 
 		/*==============================================================
@@ -2130,9 +2303,10 @@
 
 		/**
 		 * Recibe un lote de marcas tomadas sin conexión. Cada una:
-		 * {clave, horario, alumno, fecha, estado, anterior}. Devuelve por
-		 * marca {clave, resultado: ok|conflicto|rechazada, actual?, texto?}.
-		 * Una marca mala no detiene al resto.
+		 * {clave, horario, franja, alumno, fecha, estado, anterior}. Devuelve
+		 * por marca {clave, resultado: ok|conflicto|rechazada, actual?, texto?}.
+		 * Una marca mala no detiene al resto. La franja es la sesión (106); una
+		 * cola de antes del cambio llega sin ella: ver franjaDeMarca.
 		 */
 		public function registrarMarcasLote(array $marcas): array {
 			$NOMBRE = ['P' => 'Presente', 'A' => 'Atraso', 'F' => 'Falta', 'J' => 'Justificado'];
@@ -2158,14 +2332,16 @@
 					$res[] = $rechazo('No puede tomar asistencia en este horario.'); continue;
 				}
 				if (!$this->alumnoEnLista($horario, $alumno)) { $res[] = $rechazo('El alumno ya no está en la lista de este horario.'); continue; }
+				$franja = $this->franjaDeMarca($horario, (string)($m['franja'] ?? ''), $fecha);
+				if ($franja === null) { $res[] = $rechazo('Esa hora ya no es de este horario.'); continue; }
 
-				$actual = $this->marcaActual($alumno, $fecha);
+				$actual = $this->marcaActual($alumno, $fecha, $franja);
 				if ($actual !== '' && $actual !== $anterior && $actual !== $estado) {
 					$res[] = ['clave' => $clave, 'resultado' => 'conflicto', 'actual' => $actual,
 						'texto' => 'Ya estaba registrado como ' . ($NOMBRE[$actual] ?? $actual) . '; se conservó.'];
 					continue;
 				}
-				$res[] = $this->guardarMarca($alumno, $fecha, $estado)
+				$res[] = $this->guardarMarca($alumno, $fecha, $franja, $estado)
 					? ['clave' => $clave, 'resultado' => 'ok', 'estado' => $estado]
 					: ['clave' => $clave, 'resultado' => 'error', 'texto' => 'No se pudo guardar; se reintentará.'];
 			}
@@ -2233,7 +2409,11 @@
 										WHEN valor = 'F' THEN '#dc3545'
 									END AS color    
 								FROM (
+									SELECT asistencia_aniomes, dia, " . self::sqlMarcaCombinada('valor') . " AS valor
+									  FROM (
 								" . implode("\r\n UNION ALL \r\n", $union) . "
+									  ) AS u
+									 GROUP BY asistencia_aniomes, dia   /* dos sesiones el mismo día: un evento, la mejor marca (106) */
 								) AS dias";
 
 			$datos = $this->ejecutarConsulta($consulta_evento, $parametros);

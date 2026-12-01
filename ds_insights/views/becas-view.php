@@ -40,20 +40,30 @@ $anioSel    = (int) substr($pMes['desde'], 0, 4);
 $mesSel     = (int) substr($pMes['desde'], 5, 2);
 $nombreMes  = $MESES[$mesSel] . ' ' . $anioSel;
 $esActual   = $pMes['desde'] === date('Y-m-01');
+
+/* Quiénes son: la lista de alumnos con Beca 100 % del mes, con foto y
+   representante (2026-12-01). Misma vista y mismo permiso; ver
+   inc/becas-becados.php. */
+$rvH         = static fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+$rvIniciales = static function (string $n): string {
+    $p = preg_split('/\s+/', trim($n)) ?: [];
+    $i = mb_substr($p[0] ?? '', 0, 1) . mb_substr($p[count($p) > 2 ? 2 : 1] ?? '', 0, 1);   /* nombre + primer apellido */
+    return $i !== '' ? mb_strtoupper($i) : '?';
+};
+if (($_GET['detalle'] ?? '') === 'DBC') {
+    require __DIR__ . '/inc/becas-becados.php';
+    return;
+}
+
 $beneficios = $insInsights->beneficios($pMes);
 $control    = $insInsights->sinBeneficio($pMes);
 $anomalias  = $insInsights->anomaliasBeneficio();
 $becaPagada = $anomalias['becaPagada'];
 $sinActivo  = $anomalias['sinActivo'];
 
-/* «Conviene revisar»: quién es cada alumno, no su número. */
-$rvH        = static fn($v) => htmlspecialchars((string) $v, ENT_QUOTES, 'UTF-8');
+/* «Conviene revisar»: quién es cada alumno, no su número ($rvH y
+   $rvIniciales, arriba). */
 $rvFecha    = static fn($f) => ($f && !str_starts_with((string) $f, '0000')) ? date('d/m/Y', strtotime((string) $f)) : '—';
-$rvIniciales  = static function (string $n): string {
-    $p = preg_split('/\s+/', trim($n)) ?: [];
-    $i = mb_substr($p[0] ?? '', 0, 1) . mb_substr($p[count($p) > 2 ? 2 : 1] ?? '', 0, 1);   /* nombre + primer apellido */
-    return $i !== '' ? mb_strtoupper($i) : '?';
-};
 $rvEstado = static function (string $e) use ($rvH): string {
     [$texto, $clase] = [
         'A' => ['Activo',    'bg-success-subtle text-success-emphasis border border-success-subtle'],
@@ -180,6 +190,9 @@ require_once __DIR__ . "/inc/layout-top.php";
     .ds-benef__datos dd small { display: block; font-weight: 400; font-size: .75rem; color: var(--bs-secondary-color); }
     .ds-benef__notas { list-style: none; margin: auto 0 0; padding: .5rem 0 0; border-top: 1px dashed var(--bs-border-color); font-size: .8125rem; display: grid; gap: .375rem; }
     .ds-benef__notas li { display: grid; grid-template-columns: 1rem 1fr; gap: .5rem; align-items: baseline; }
+    /* «Ver los N alumnos» (Beca 100 %): al pie de la ficha, ancho y fácil de tocar. */
+    .ds-benef__ver { margin-top: auto; min-height: 2.75rem; font-weight: 600; line-height: 1.25; }
+    .ds-benef__notas + .ds-benef__ver { margin-top: 0; }
 
     @media (max-width: 575.98px) {
         /* Teléfono: el mes debajo de la fecha y botones anchos, fáciles de tocar. */
@@ -392,6 +405,13 @@ require_once __DIR__ . "/inc/layout-top.php";
                                             <span><a href="#rev-inactivos"><?php echo number_format($b['inactivos']) . ($b['inactivos'] === 1 ? ' inactivo lo tiene' : ' inactivos lo tienen'); ?> vigente</a> (no cuesta, pero conviene desactivarlo).</span></li>
                                     <?php endif; ?>
                                 </ul>
+                            <?php endif; ?>
+
+                            <?php if ($completa && $b['activos'] > 0): ?>
+                                <a class="btn btn-success ds-benef__ver" href="<?php echo $rvH(APP_URL . 'becas/?anio=' . $anioSel . '&mes=' . $mesSel . '&detalle=DBC'); ?>">
+                                    <i class="fas fa-users me-2" aria-hidden="true"></i>Ver <?php echo $b['activos'] === 1 ? 'el alumno' : 'los ' . number_format($b['activos']) . ' alumnos'; ?>
+                                    <span class="d-block small fw-normal opacity-75">foto, datos y representante · PDF y Excel</span>
+                                </a>
                             <?php endif; ?>
                         </article>
                     </div>

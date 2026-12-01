@@ -91,6 +91,15 @@ if (isset($datos['informe']) && $reporte === 'ingresosMes') {
     exit();
 }
 
+/* Alumnos con Beca 100 %: fichas con foto y representante (PDF y Excel). */
+if (isset($datos['informe']) && $reporte === 'becados' && in_array($formato, ['pdf', 'xlsx'], true)) {
+    $nombreArchivo = 'becados_' . preg_replace('~[^a-z0-9]+~i', '_', function_exists('ds_sin_tildes') ? ds_sin_tildes($datos['informe']['tipo']) : 'beca')
+                   . '_' . substr($p['desde'], 0, 7) . '_' . date('Ymd_Hi');
+    $nombreArchivo = preg_replace('~_+~', '_', $nombreArchivo);
+    require __DIR__ . '/inc/exportar-becados.php';
+    exit();
+}
+
 /*==============================================================
 | CSV
 |==============================================================

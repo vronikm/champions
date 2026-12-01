@@ -36,7 +36,7 @@ if (!class_exists('DsXlsx')) {
         private array $altos = [];
         private array $anchos = [];
         private array $combinadas = [];
-        private ?array $img = null;
+        private array $imgs = [];        /* el logo y, desde 2026-12-01, las fotos de un listado */
         private array $config = ['horizontal' => true, 'titulo' => '', 'pie' => ''];
 
         /* Registro de estilos: cada combinación distinta, una sola vez. */
@@ -85,7 +85,7 @@ if (!class_exists('DsXlsx')) {
             }
         }
 
-        /** El logo: anclado en la celda, del tamaño dado en puntos (se respeta la proporción). */
+        /** Una imagen (logo, foto) anclada en la celda, del tamaño dado en puntos (se respeta la proporción). Se pueden poner varias. */
         public function imagen(string $archivo, int $fila, int $col, float $anchoPt, float $altoPt): bool
         {
             if ($archivo === '' || !is_file($archivo)) { return false; }
@@ -93,9 +93,9 @@ if (!class_exists('DsXlsx')) {
             $tipos = [IMAGETYPE_PNG => 'png', IMAGETYPE_JPEG => 'jpeg', IMAGETYPE_GIF => 'gif'];
             if (!$info || !isset($tipos[$info[2]]) || $info[0] <= 0 || $info[1] <= 0) { return false; }
             $escala = min($anchoPt / $info[0], $altoPt / $info[1]);
-            $this->img = ['datos' => (string) file_get_contents($archivo), 'ext' => $tipos[$info[2]],
-                          'fila' => $fila, 'col' => $col,
-                          'cx' => (int) round($info[0] * $escala * 12700), 'cy' => (int) round($info[1] * $escala * 12700)];
+            $this->imgs[] = ['datos' => (string) file_get_contents($archivo), 'ext' => $tipos[$info[2]],
+                             'fila' => $fila, 'col' => $col,
+                             'cx' => (int) round($info[0] * $escala * 12700), 'cy' => (int) round($info[1] * $escala * 12700)];
             return true;
         }
 
@@ -224,21 +224,25 @@ if (!class_exists('DsXlsx')) {
                 . '<pageMargins left="0.3" right="0.3" top="0.4" bottom="0.5" header="0.2" footer="0.25"/>'
                 . '<pageSetup paperSize="9" orientation="' . ($this->config['horizontal'] ? 'landscape' : 'portrait') . '" fitToWidth="1" fitToHeight="0"/>'
                 . '<headerFooter><oddFooter>' . $pie . '</oddFooter></headerFooter>'
-                . ($this->img ? '<drawing r:id="rId1"/>' : '')
+                . ($this->imgs ? '<drawing r:id="rId1"/>' : '')
                 . '</worksheet>';
         }
 
         private function dibujo(): string
         {
-            $i = $this->img;
+            $xml = '';
+            foreach ($this->imgs as $n => $i) {
+                $rid = 'rId' . ($n + 1);
+                $xml .= '<xdr:oneCellAnchor><xdr:from><xdr:col>' . $i['col'] . '</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>' . $i['fila'] . '</xdr:row><xdr:rowOff>38100</xdr:rowOff></xdr:from>'
+                      . '<xdr:ext cx="' . $i['cx'] . '" cy="' . $i['cy'] . '"/>'
+                      . '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="' . ($n + 2) . '" name="Imagen ' . ($n + 1) . '"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>'
+                      . '<xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="' . $rid . '"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
+                      . '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' . $i['cx'] . '" cy="' . $i['cy'] . '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>'
+                      . '</xdr:pic><xdr:clientData/></xdr:oneCellAnchor>';
+            }
             return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                 . '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
-                . '<xdr:oneCellAnchor><xdr:from><xdr:col>' . $i['col'] . '</xdr:col><xdr:colOff>38100</xdr:colOff><xdr:row>' . $i['fila'] . '</xdr:row><xdr:rowOff>38100</xdr:rowOff></xdr:from>'
-                . '<xdr:ext cx="' . $i['cx'] . '" cy="' . $i['cy'] . '"/>'
-                . '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Logo"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>'
-                . '<xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>'
-                . '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' . $i['cx'] . '" cy="' . $i['cy'] . '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>'
-                . '</xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>';
+                . $xml . '</xdr:wsDr>';
         }
 
         /** El archivo .xlsx entero. */
@@ -246,17 +250,20 @@ if (!class_exists('DsXlsx')) {
         {
             $rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
             $pkg = 'http://schemas.openxmlformats.org/package/2006/relationships';
-            $ext = $this->img['ext'] ?? '';
+            $tiposImg = '';
+            foreach (array_unique(array_column($this->imgs, 'ext')) as $ext) {
+                $tiposImg .= '<Default Extension="' . $ext . '" ContentType="image/' . $ext . '"/>';
+            }
             $archivos = [
                 '[Content_Types].xml' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                     . '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
                     . '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
                     . '<Default Extension="xml" ContentType="application/xml"/>'
-                    . ($ext !== '' ? '<Default Extension="' . $ext . '" ContentType="image/' . $ext . '"/>' : '')
+                    . $tiposImg
                     . '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
                     . '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
                     . '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
-                    . ($this->img ? '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' : '')
+                    . ($this->imgs ? '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' : '')
                     . '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
                     . '</Types>',
                 '_rels/.rels' => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -281,13 +288,18 @@ if (!class_exists('DsXlsx')) {
                 'xl/worksheets/sheet1.xml' => $this->hojaXml(),
                 'xl/styles.xml' => $this->estilos(),
             ];
-            if ($this->img) {
+            if ($this->imgs) {
                 $archivos['xl/worksheets/_rels/sheet1.xml.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
                     . '<Relationships xmlns="' . $pkg . '"><Relationship Id="rId1" Type="' . $rel . '/drawing" Target="../drawings/drawing1.xml"/></Relationships>';
                 $archivos['xl/drawings/drawing1.xml'] = $this->dibujo();
+                $relsImg = '';
+                foreach ($this->imgs as $n => $i) {
+                    $medio = 'image' . ($n + 1) . '.' . $i['ext'];
+                    $relsImg .= '<Relationship Id="rId' . ($n + 1) . '" Type="' . $rel . '/image" Target="../media/' . $medio . '"/>';
+                    $archivos['xl/media/' . $medio] = $i['datos'];
+                }
                 $archivos['xl/drawings/_rels/drawing1.xml.rels'] = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                    . '<Relationships xmlns="' . $pkg . '"><Relationship Id="rId1" Type="' . $rel . '/image" Target="../media/image1.' . $ext . '"/></Relationships>';
-                $archivos['xl/media/image1.' . $ext] = $this->img['datos'];
+                    . '<Relationships xmlns="' . $pkg . '">' . $relsImg . '</Relationships>';
             }
             return self::zip($archivos);
         }

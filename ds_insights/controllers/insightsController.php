@@ -1466,6 +1466,110 @@ class insightsController
         return ['becaPagada' => $becaPagada, 'sinActivo' => $sinActivo];
     }
 
+    /*==============  Los alumnos de un tipo de beneficio  ==============*/
+    /*
+    | Quiénes son los que cuenta la tarjeta «Con Beca 100 %» de un mes
+    | (2026-12-01): la MISMA condición que beneficios() ($enMes: activos, ya
+    | ingresados y con el beneficio concedido hasta fin de mes) y el mismo
+    | ámbito de sedes, para que la lista y la tarjeta digan el mismo número.
+    |
+    | Con la foto, los datos del alumno y los del representante para
+    | ubicarlo. Lo usan la pantalla (becas/?detalle=DBC) y su PDF y Excel.
+    |
+    | Sólo los tipos de BECADOS_TIPOS: el código viaja en la URL.
+    */
+    const BECADOS_TIPOS = ['DBC'];
+
+    public function becados(array $p, string $cod = 'DBC'): array
+    {
+        if (!in_array($cod, self::BECADOS_TIPOS, true) || !insights_ve('basketball')) { return []; }
+        $hasta = $p['hasta'];
+        if (!preg_match('~^\d{4}-\d{2}-\d{2}$~', (string) $hasta)) { return []; }
+
+        $filas = $this->filas(
+            "SELECT a.alumno_id id,
+                    CONCAT_WS(' ', a.alumno_primernombre, a.alumno_segundonombre) nombres,
+                    CONCAT_WS(' ', a.alumno_apellidopaterno, a.alumno_apellidomaterno) apellidos,
+                    a.alumno_identificacion cedula, a.alumno_fechanacimiento nacimiento,
+                    a.alumno_fechaingreso ingreso, a.alumno_imagen imagen, s.sede_nombre sede,
+                    d.desde, d.detalle,
+                    (SELECT GROUP_CONCAT(DISTINCT h.horario_nombre ORDER BY h.horario_nombre SEPARATOR ' · ')
+                       FROM asistencia_asignahorario g
+                       JOIN asistencia_horario h ON h.horario_id = g.asignahorario_horarioid AND h.horario_estado <> 'E'
+                      WHERE g.asignahorario_alumnoid = a.alumno_id) horario,
+                    CONCAT_WS(' ', r.repre_primernombre, r.repre_segundonombre, r.repre_apellidopaterno, r.repre_apellidomaterno) repre,
+                    r.repre_identificacion repre_cedula, r.repre_celular repre_celular, r.repre_correo repre_correo,
+                    (SELECT c.catalogo_descripcion FROM general_tabla_catalogo c
+                      WHERE c.catalogo_valor = r.repre_parentesco AND c.catalogo_tablaid = 4 LIMIT 1) parentesco
+               FROM (SELECT descuento_alumnoid, MIN(descuento_fecha) desde,
+                            GROUP_CONCAT(DISTINCT NULLIF(TRIM(descuento_detalle), '') SEPARATOR ' · ') detalle
+                       FROM alumno_pago_descuento
+                      WHERE descuento_estado = 'S' AND descuento_rubroid = :cod
+                        AND (descuento_fecha IS NULL OR descuento_fecha <= :h1)
+                      GROUP BY descuento_alumnoid) d
+               JOIN sujeto_alumno a ON a.alumno_id = d.descuento_alumnoid
+               JOIN general_sede  s ON s.sede_id   = a.alumno_sedeid
+               LEFT JOIN alumno_representante r ON r.repre_id = a.alumno_repreid
+              WHERE a.alumno_estado = 'A'
+                AND (a.alumno_fechaingreso IS NULL OR a.alumno_fechaingreso < '1900-01-01' OR a.alumno_fechaingreso <= :h2)"
+             . $this->sede('a.alumno_sedeid') . "
+              ORDER BY a.alumno_apellidopaterno, a.alumno_apellidomaterno, a.alumno_primernombre, a.alumno_id",
+            [':cod' => $cod, ':h1' => $hasta, ':h2' => $hasta]);
+        if ($filas === []) { return []; }
+
+        /* La asistencia del mes de cada uno, aparte (ver beneficios()). */
+        $asis = [];
+        $ids  = implode(',', array_map(static fn($f) => (int) $f['id'], $filas));
+        foreach ($this->filas(
+            "SELECT dia_alumnoid id, COUNT(*) marcas, SUM(dia_marca IN ('P','A')) asistidas
+               FROM insights_v_asistencia_dia
+              WHERE dia_fecha BETWEEN :d AND :h AND dia_alumnoid IN ($ids)
+              GROUP BY dia_alumnoid",
+            [':d' => $p['desde'], ':h' => $hasta]) as $f) {
+            $asis[(int) $f['id']] = $f;
+        }
+
+        $carpeta = DS_HUB_PATH . 'ds_futbol' . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'views'
+                 . DIRECTORY_SEPARATOR . 'imagenes' . DIRECTORY_SEPARATOR . 'fotos' . DIRECTORY_SEPARATOR . 'alumno' . DIRECTORY_SEPARATOR;
+        $fecha = static fn($f): ?string => ($f && preg_match('~^\d{4}-\d{2}-\d{2}~', (string) $f) && (string) $f >= '1900-01-01')
+            ? substr((string) $f, 0, 10) : null;
+        $corte = new \DateTimeImmutable($hasta);
+
+        $r = [];
+        foreach ($filas as $f) {
+            $id     = (int) $f['id'];
+            $imagen = basename(trim((string) $f['imagen']));
+            $hayFoto = $imagen !== '' && $imagen[0] !== '.' && is_file($carpeta . $imagen);
+            $nac    = $fecha($f['nacimiento']);
+            $a      = $asis[$id] ?? null;
+            $marcas = $a ? (int) $a['marcas'] : 0;
+            $r[] = [
+                'id'          => $id,
+                'nombres'     => $this->nombrePersona($f['nombres']),
+                'apellidos'   => $this->nombrePersona($f['apellidos']),
+                'cedula'      => trim((string) $f['cedula']),
+                'nacimiento'  => $nac,
+                'edad'        => $nac ? (new \DateTimeImmutable($nac))->diff($corte)->y : null,   /* al cierre del mes */
+                'ingreso'     => $fecha($f['ingreso']),
+                'sede'        => (string) $f['sede'],
+                'horario'     => trim((string) $f['horario']),
+                'desde'       => $fecha($f['desde']),
+                'detalle'     => $this->nombrePersona($f['detalle']),
+                /* La foto sólo si el archivo está: sin él, la vista pone iniciales. */
+                'foto'        => $hayFoto ? $imagen : '',
+                'fotoRuta'    => $hayFoto ? $carpeta . $imagen : '',
+                'marcas'      => $marcas,
+                'asistencia'  => $marcas > 0 ? (int) $a['asistidas'] / $marcas * 100 : null,
+                'repre'       => $this->nombrePersona($f['repre']),
+                'repreCedula' => trim((string) $f['repre_cedula']),
+                'parentesco'  => trim((string) $f['parentesco']),
+                'celular'     => preg_replace('~\D~', '', (string) $f['repre_celular']),
+                'correo'      => filter_var(trim((string) $f['repre_correo']), FILTER_VALIDATE_EMAIL) ?: '',
+            ];
+        }
+        return $r;
+    }
+
     /** Nombre de la base listo para mostrar: sin entidades viejas ni espacios de más. */
     private function nombrePersona($v): string
     {
@@ -3580,6 +3684,45 @@ class insightsController
                     'tipos'     => ['texto', 'entero', 'entero', 'dinero',
                                     'dinero', 'dinero', 'decimal',
                                     'dinero', 'entero', 'decimal'],
+                    'filas'     => $filas,
+                ];
+
+            /* Los alumnos con Beca 100 % del mes, con foto y representante
+               (2026-12-01). PDF y Excel con su propio escritor
+               (views/inc/exportar-becados.php), que lee 'informe'; 'filas'
+               es la lista plana (CSV y auditoría). Permiso: exportar en «becas». */
+            case 'becados':
+                $cod = (string) ($_GET['tipo'] ?? 'DBC');
+                if (!in_array($cod, self::BECADOS_TIPOS, true)) { return null; }
+                $pm  = $this->mesBecas(substr($p['desde'], 0, 4), substr($p['desde'], 5, 2));
+                $lista = $this->becados($pm, $cod);
+                $MESES = [1 => 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto',
+                          'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+                $mes   = $MESES[(int) substr($pm['desde'], 5, 2)] . ' ' . substr($pm['desde'], 0, 4);
+                $tipo  = self::nombreBeneficio($cod, null);
+                $dia   = static fn(?string $f): string => $f ? date('d/m/Y', strtotime($f)) : '';
+                $filas = [];
+                foreach ($lista as $i => $al) {
+                    $filas[] = [$i + 1, $al['apellidos'], $al['nombres'], $al['cedula'], $dia($al['nacimiento']),
+                                $al['edad'] ?? '', $al['sede'], $al['horario'], $dia($al['ingreso']), $dia($al['desde']),
+                                $al['detalle'], $al['asistencia'] === null ? '' : round($al['asistencia'], 1),
+                                $al['repre'], $al['parentesco'], $al['repreCedula'], $al['celular'], $al['correo']];
+                }
+                return [
+                    'informe'   => [
+                        'alumnos'      => $lista,
+                        'mes'          => $mes,
+                        'tipo'         => $tipo,
+                        'organizacion' => function_exists('ds_nombre_organizacion') ? ds_nombre_organizacion() : '',
+                    ],
+                    'titulo'    => 'Alumnos con ' . $tipo . ' · ' . $mes,
+                    'vista'     => 'becas',
+                    'cabeceras' => ['N°', 'Apellidos', 'Nombres', 'Cédula', 'F. nacimiento', 'Edad', 'Sede', 'Horario',
+                                    'Ingreso', 'Beca desde', 'Motivo', 'Asistencia del mes %',
+                                    'Representante', 'Parentesco', 'Cédula representante', 'Celular', 'Correo'],
+                    'tipos'     => ['entero', 'texto', 'texto', 'texto', 'texto', 'entero', 'texto', 'texto',
+                                    'texto', 'texto', 'texto', 'decimal',
+                                    'texto', 'texto', 'texto', 'texto', 'texto'],
                     'filas'     => $filas,
                 ];
 

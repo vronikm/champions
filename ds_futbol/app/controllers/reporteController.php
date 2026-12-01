@@ -1380,73 +1380,354 @@
 			return $option;
 		}
 
-		public function listarEmpleados($empleado_nombre, $fecha_inicio, $fecha_fin){
-			$tabla="";
-			$consulta_datos="SELECT distinct empleado_id, empleado_identificacion, empleado_nombre
-								FROM sujeto_empleado
-								INNER JOIN empleado_asistencia ON asistencia_empleadoid = empleado_id
-								WHERE (empleado_nombre LIKE :p1
-									OR asistencia_hora between :p2 and :p3)
-									AND empleado_estado = 'A' ";
-			
-			/* El comodin va en el VALOR, no en la consulta: escrito como
-			   LIKE '%:p1%' el marcador queda dentro de una cadena y PDO no
-			   lo ve, que es el "number of bound variables does not match
-			   number of tokens" que salio al probarlo. */
-			$datos = $this->ejecutarConsulta($consulta_datos, [':p1' => '%' . $empleado_nombre . '%', ':p2' => $fecha_inicio, ':p3' => $fecha_fin]);
-			$datos = $datos->fetchAll();
-			foreach($datos as $rows){
-				$tabla.='
-					<tr>
-						<td>'.$rows['empleado_identificacion'].'</td>
-						<td>'.$rows['empleado_nombre'].'</td>
-						<td>							
-							<form action="'.APP_URL.'empleadoAsistenciasDetalle/" method="POST" autocomplete="off" target="_blank" >
-								<input type="hidden" name="empleado_id" value="'.$rows['empleado_id'].'">
-								<input type="hidden" name="fecha_inicio" value="'.$fecha_inicio.'">		
-								<input type="hidden" name="fecha_fin" value="'.$fecha_fin.'">					
-								<button type="submit" class="btn float-end btn-ver btn-sm" style="margin-right: 5px;" ><i class="fas fa-list me-1"></i>Detalle ver</button>
-							</form>						
-						</td>
-					</tr>';	
-			}
-			return $tabla;			
+		/*==============================================================
+		| ASISTENCIA DE EMPLEADOS (empleadoAsistencias y su detalle)
+		| Rediseño 2026-12-01
+		|
+		| Cruza dos cosas que el sistema ya guarda:
+		|   · las marcaciones (empleado_asistencia: entrada o salida con
+		|     la ubicación, desde empleadoEntrada), y
+		|   · las clases que dicta cada profesor (detalle_profesorid de
+		|     los horarios activos: día ISO 1-7, hora y cancha).
+		|
+		| Cada día del rango es una JORNADA:
+		|   falta       tenía clase y no marcó entrada (hoy, sólo cuando
+		|               ya terminó su última clase)
+		|   pendiente   hoy, con clase todavía por terminar y sin entrada
+		|   atraso      entró después del inicio de su primera clase más
+		|               la tolerancia
+		|   puntual     entró a tiempo
+		|   extra       marcó un día sin clase programada
+		| con dos avisos: sin salida (entrada que nunca se cerró) y salida
+		| anticipada (antes del fin de su última clase menos la tolerancia).
+		| Las horas son la suma de cada entrada con su salida.
+		|
+		| Sólo lectura. El horario que se usa es el VIGENTE (el sistema no
+		| guarda su historia): en rangos antiguos lo programado es una
+		| estimación. No hay calendario de feriados. No cuentan los días
+		| futuros, los anteriores al ingreso ni los de un empleado inactivo.
+		|
+		| Sede: sólo empleados de las sedes de la sesión, en la lista y en
+		| el detalle (el id de un empleado de otra sede no se abre).
+		|
+		| ANTES: la lista filtraba con «nombre LIKE … OR fecha BETWEEN …»,
+		| así que con el nombre vacío salían todos los que alguna vez
+		| marcaron; el rango por defecto era un solo instante (la última
+		| marcación) y la fecha final excluía su propio día. Nombres sin
+		| escapar y sin filtro de sede.
+		|==============================================================*/
+
+		public const ASIS_TOLERANCIAS = [0, 5, 10, 15, 20, 30];
+		public const ASIS_MAX_DIAS    = 186;
+
+		/** Criterios de las dos pantallas, validados: desde, hasta, tol, sede, q. */
+		public function criteriosAsistenciaEmpleados(array $g): array{
+			$fecha = static function ($v): ?string {
+				$v = (string)$v;
+				$d = DateTime::createFromFormat('!Y-m-d', $v);
+				return ($d && $d->format('Y-m-d') === $v) ? $v : null;
+			};
+			$hasta = $fecha($g['hasta'] ?? '') ?? date('Y-m-d');
+			$desde = $fecha($g['desde'] ?? '') ?? date('Y-m-01', strtotime($hasta));
+			if ($desde > $hasta) { [$desde, $hasta] = [$hasta, $desde]; }
+
+			$recortado = false;
+			$minimo = date('Y-m-d', strtotime($hasta . ' -' . (self::ASIS_MAX_DIAS - 1) . ' days'));
+			if ($desde < $minimo) { $desde = $minimo; $recortado = true; }
+
+			$tol = (int)($g['tol'] ?? 10);
+			if (!in_array($tol, self::ASIS_TOLERANCIAS, true)) { $tol = 10; }
+
+			return [
+				'desde'     => $desde,
+				'hasta'     => $hasta,
+				'tol'       => $tol,
+				'sede'      => max(0, (int)($g['sede'] ?? 0)),
+				'q'         => trim(mb_substr(strip_tags((string)($g['q'] ?? '')), 0, 80)),
+				'recortado' => $recortado,
+			];
 		}
 
-		public function fechaMarcacion(){		
-			$consulta_fecham="SELECT max(asistencia_hora) AS FECHA_MAXIMA FROM empleado_asistencia";
-			$fecha_maxima = $this->ejecutarConsulta($consulta_fecham);		
-			return $fecha_maxima;
+		/** «3 h 05 min», «45 min», «—». */
+		public static function minutosTexto(?int $m): string{
+			if ($m === null) { return '—'; }
+			if ($m < 60) { return $m . ' min'; }
+			return intdiv($m, 60) . ' h' . ($m % 60 ? ' ' . str_pad((string)($m % 60), 2, '0', STR_PAD_LEFT) . ' min' : '');
 		}
 
-		public function listarMarcacionesEmpleado($empleado_id, $fecha_inicio, $fecha_fin){
-			$tabla="";
-			$consulta_datos="SELECT distinct empleado_nombre, DATE(asistencia_hora) AS fecha, TIME(asistencia_hora) AS hora, 
-									asistencia_tipo, asistencia_ubicacion 
-							FROM empleado_asistencia
-							INNER JOIN sujeto_empleado ON empleado_id=asistencia_empleadoid
-							WHERE empleado_id = $empleado_id
-								AND asistencia_hora between :p1 and :p2";	
-					
-			$datos = $this->ejecutarConsulta($consulta_datos, [':p1' => $fecha_inicio, ':p2' => $fecha_fin]);
-			$datos = $datos->fetchAll();
-			foreach($datos as $rows){
-				if($rows['asistencia_tipo']=='E'){
-					$asistencia_tipo = "Entrada";
-				}else{
-					$asistencia_tipo = "Salida";
-				}	
-
-				$tabla.='
-					<tr>
-						<td>'.$rows['empleado_nombre'].'</td>
-						<td>'.$rows['fecha'].'</td>						
-						<td>'.$rows['hora'].'</td>
-						<td>'.$asistencia_tipo.'</td>
-						<td><a href="'.$rows['asistencia_ubicacion'].'" target="_blank"> Lugar de marcación</a></td>													
-					</tr>';	
+		/** Texto y color de una jornada: ['Atraso 12 min', 'text-bg-warning']. */
+		public static function estadoJornada(array $j): array{
+			switch ($j['estado']) {
+				case 'falta':     return ['Falta', 'text-bg-danger'];
+				case 'atraso':    return ['Atraso ' . self::minutosTexto($j['atraso']), 'text-bg-warning'];
+				case 'puntual':   return ['Puntual', 'text-bg-success'];
+				case 'extra':     return ['Sin clase programada', 'text-bg-info'];
+				case 'pendiente': return [date('H:i') < (string)$j['ini'] ? 'Clase a las ' . $j['ini'] : 'Aún sin entrada', 'text-bg-secondary'];
 			}
-			return $tabla;
+			return ['—', 'text-bg-light'];
+		}
+
+		/*
+		| Los empleados del reporte. En la lista: activos con clases en un
+		| horario activo, más cualquiera que haya marcado en el rango. En el
+		| detalle ($soloId): ese empleado si es de una sede permitida.
+		*/
+		private function empleadosAsistencia(array $f, int $soloId = 0): array{
+			$p = [];
+			$sede = $this->condicionSede('E.empleado_sedeid', $soloId > 0 ? 0 : $f['sede'], $p);
+			$sql = "SELECT E.empleado_id, E.empleado_identificacion, E.empleado_nombre, E.empleado_celular,
+						E.empleado_estado, E.empleado_fechaingreso, S.sede_nombre, TP.catalogo_descripcion AS tipo,
+						(SELECT MAX(U.asistencia_hora) FROM empleado_asistencia U WHERE U.asistencia_empleadoid = E.empleado_id) AS ultima
+					FROM sujeto_empleado E
+					LEFT JOIN general_sede S ON S.sede_id = E.empleado_sedeid
+					LEFT JOIN general_tabla_catalogo TP ON TP.catalogo_valor = E.empleado_tipopersonalid
+					       AND TP.catalogo_tablaid = (SELECT tabla_id FROM general_tabla WHERE tabla_nombre = 'tipo_personal' LIMIT 1)
+					WHERE $sede AND E.empleado_estado IN ('A','I')";
+			if ($soloId > 0) {
+				$sql .= " AND E.empleado_id = :id";
+				$p[':id'] = $soloId;
+			} else {
+				$sql .= " AND ((E.empleado_estado = 'A' AND EXISTS (SELECT 1 FROM asistencia_horario_detalle D
+								INNER JOIN asistencia_horario H ON H.horario_id = D.detalle_horarioid AND H.horario_estado = 'A'
+								WHERE D.detalle_profesorid = E.empleado_id))
+						   OR EXISTS (SELECT 1 FROM empleado_asistencia A WHERE A.asistencia_empleadoid = E.empleado_id
+								AND A.asistencia_hora >= :d1 AND A.asistencia_hora < :d2))";
+				$p[':d1'] = $f['desde'] . ' 00:00:00';
+				$p[':d2'] = date('Y-m-d 00:00:00', strtotime($f['hasta'] . ' +1 day'));
+				if ($f['q'] !== '') {
+					$sql .= " AND (E.empleado_nombre LIKE :q1 OR E.empleado_identificacion LIKE :q2)";
+					$p[':q1'] = $p[':q2'] = '%' . $f['q'] . '%';
+				}
+			}
+			return $this->ejecutarConsulta($sql . " ORDER BY E.empleado_nombre", $p)->fetchAll();
+		}
+
+		/** Clases vigentes de cada empleado: [empleado][día ISO] => [ini, fin, lugares, horarios], por hora. */
+		private function clasesDeEmpleados(array $ids): array{
+			$ids = array_values(array_filter(array_map('intval', $ids)));
+			if (!$ids) { return []; }
+			$filas = $this->ejecutarConsulta("SELECT D.detalle_profesorid AS emp, D.detalle_dia AS dia,
+						TIME_FORMAT(HO.hora_inicio, '%H:%i') AS ini, TIME_FORMAT(HO.hora_fin, '%H:%i') AS fin,
+						L.lugar_nombre, H.horario_nombre
+					FROM asistencia_horario_detalle D
+					INNER JOIN asistencia_horario H ON H.horario_id = D.detalle_horarioid AND H.horario_estado = 'A'
+					INNER JOIN asistencia_hora HO ON HO.hora_id = D.detalle_horaid
+					LEFT JOIN asistencia_lugar L ON L.lugar_id = D.detalle_lugarid
+					WHERE D.detalle_profesorid IN (" . implode(',', $ids) . ")
+					ORDER BY HO.hora_inicio, HO.hora_fin, H.horario_nombre")->fetchAll();
+
+			/* Dos grupos a la misma hora con el mismo profesor son UNA clase. */
+			$c = [];
+			foreach ($filas as $r) {
+				$dia = (int)$r['dia'];
+				if ($dia < 1 || $dia > 7) { continue; }
+				$k = $r['ini'] . '-' . $r['fin'];
+				$clase = &$c[(int)$r['emp']][$dia][$k];
+				$clase['ini'] = $r['ini'];
+				$clase['fin'] = $r['fin'];
+				$lugar = html_entity_decode((string)$r['lugar_nombre'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+				$horario = html_entity_decode((string)$r['horario_nombre'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+				if ($lugar !== '' && !in_array($lugar, $clase['lugares'] ?? [], true)) { $clase['lugares'][] = $lugar; }
+				if ($horario !== '' && !in_array($horario, $clase['horarios'] ?? [], true)) { $clase['horarios'][] = $horario; }
+				$clase += ['lugares' => [], 'horarios' => []];
+				unset($clase);
+			}
+			foreach ($c as &$dias) {
+				foreach ($dias as &$clases) { $clases = array_values($clases); }
+				unset($clases);
+				ksort($dias);
+			}
+			unset($dias);
+			return $c;
+		}
+
+		/** Marcaciones del rango: [empleado][Y-m-d] => [{hora, ts, tipo, lat, lng}], en orden. */
+		private function marcacionesDeEmpleados(array $ids, string $desde, string $hasta): array{
+			$ids = array_values(array_filter(array_map('intval', $ids)));
+			if (!$ids) { return []; }
+			$filas = $this->ejecutarConsulta("SELECT asistencia_empleadoid AS emp, asistencia_hora, asistencia_tipo,
+						asistencia_latitud, asistencia_longitud
+					FROM empleado_asistencia
+					WHERE asistencia_empleadoid IN (" . implode(',', $ids) . ")
+					  AND asistencia_hora >= :d1 AND asistencia_hora < :d2
+					ORDER BY asistencia_hora, asistencia_id",
+				[':d1' => $desde . ' 00:00:00', ':d2' => date('Y-m-d 00:00:00', strtotime($hasta . ' +1 day'))])->fetchAll();
+			$m = [];
+			foreach ($filas as $r) {
+				$ts = strtotime($r['asistencia_hora']);
+				$m[(int)$r['emp']][date('Y-m-d', $ts)][] = [
+					'hora' => date('H:i', $ts),
+					'ts'   => $ts,
+					'tipo' => $r['asistencia_tipo'] === 'S' ? 'S' : 'E',
+					'lat'  => (float)$r['asistencia_latitud'],
+					'lng'  => (float)$r['asistencia_longitud'],
+				];
+			}
+			return $m;
+		}
+
+		/** Una jornada: lo programado, lo marcado y cómo quedó. */
+		private function jornadaEmpleado(string $fecha, array $clases, array $marcas, int $tol): array{
+			$hoy = date('Y-m-d');
+			$aMin = static fn(string $hhmm): int => (int)substr($hhmm, 0, 2) * 60 + (int)substr($hhmm, 3, 2);
+
+			$ini = $clases ? $clases[0]['ini'] : null;
+			$fin = $clases ? max(array_column($clases, 'fin')) : null;
+
+			/* Cada entrada se cierra con la salida siguiente. Una segunda
+			   entrada sin salida en medio (marcas antiguas) no abre otra. */
+			$abierta = null; $minutos = 0; $pares = 0; $entrada = null; $salida = null; $sueltas = 0;
+			foreach ($marcas as $m) {
+				if ($m['tipo'] === 'E') {
+					$entrada = $entrada ?? $m['hora'];
+					if ($abierta === null) { $abierta = $m['ts']; }
+				} else {
+					$salida = $m['hora'];
+					if ($abierta !== null) { $minutos += intdiv($m['ts'] - $abierta, 60); $pares++; $abierta = null; }
+					else { $sueltas++; }
+				}
+			}
+			$enCurso   = $abierta !== null && $fecha === $hoy;
+			$sinSalida = ($abierta !== null && $fecha !== $hoy) || $sueltas > 0;
+
+			$atraso = 0;
+			if ($clases && $entrada !== null && $aMin($entrada) - $aMin($ini) > $tol) { $atraso = $aMin($entrada) - $aMin($ini); }
+			$anticipada = 0;
+			if ($clases && $salida !== null && $abierta === null && $aMin($fin) - $aMin($salida) > $tol) { $anticipada = $aMin($fin) - $aMin($salida); }
+
+			if ($clases) {
+				if ($entrada === null) {
+					$estado = ($fecha === $hoy && date('H:i') < $fin) ? 'pendiente' : 'falta';
+				} else {
+					$estado = $atraso > 0 ? 'atraso' : 'puntual';
+				}
+			} else {
+				$estado = 'extra';
+			}
+
+			return [
+				'fecha'      => $fecha,
+				'dia'        => (int)date('N', strtotime($fecha)),
+				'clases'     => $clases,
+				'ini'        => $ini,
+				'fin'        => $fin,
+				'marcas'     => $marcas,
+				'entrada'    => $entrada,
+				'salida'     => $salida,
+				'minutos'    => $pares > 0 ? $minutos : null,
+				'estado'     => $estado,
+				'atraso'     => $atraso,
+				'anticipada' => $anticipada,
+				'sinSalida'  => $sinSalida,
+				'enCurso'    => $enCurso,
+			];
+		}
+
+		/** Las jornadas de un empleado en el rango (sólo días con clase o con marcas), la más reciente primero. */
+		private function jornadasEmpleado(array $emp, array $clases, array $marcas, array $f): array{
+			$hoy     = date('Y-m-d');
+			$activo  = $emp['empleado_estado'] === 'A';
+			$ingreso = (string)($emp['empleado_fechaingreso'] ?? '');
+			$dias = [];
+			for ($t = strtotime($f['hasta']), $tope = strtotime($f['desde']); $t >= $tope; $t = strtotime('-1 day', $t)) {
+				$fecha = date('Y-m-d', $t);
+				$cuenta = $activo && $fecha <= $hoy && ($ingreso === '' || $fecha >= $ingreso);
+				$clasesDia = $cuenta ? ($clases[(int)date('N', $t)] ?? []) : [];
+				$marcasDia = $marcas[$fecha] ?? [];
+				if (!$clasesDia && !$marcasDia) { continue; }
+				$dias[$fecha] = $this->jornadaEmpleado($fecha, $clasesDia, $marcasDia, $f['tol']);
+			}
+			return $dias;
+		}
+
+		/** Las cifras de un conjunto de jornadas. */
+		private function resumirJornadas(array $dias): array{
+			$r = ['programados' => 0, 'asistidos' => 0, 'puntuales' => 0, 'faltas' => 0, 'atrasos' => 0, 'minAtraso' => 0,
+			      'sinSalida' => 0, 'anticipadas' => 0, 'minutos' => 0, 'extras' => 0, 'pendientes' => 0, 'marcados' => 0];
+			foreach ($dias as $d) {
+				if ($d['marcas']) { $r['marcados']++; }
+				if ($d['minutos'] !== null) { $r['minutos'] += $d['minutos']; }
+				if ($d['sinSalida']) { $r['sinSalida']++; }
+				if ($d['anticipada'] > 0) { $r['anticipadas']++; }
+				switch ($d['estado']) {
+					case 'pendiente': $r['pendientes']++; break;
+					case 'extra':     $r['extras']++; break;
+					case 'falta':     $r['programados']++; $r['faltas']++; break;
+					case 'atraso':    $r['programados']++; $r['asistidos']++; $r['atrasos']++; $r['minAtraso'] += $d['atraso']; break;
+					case 'puntual':   $r['programados']++; $r['asistidos']++; $r['puntuales']++; break;
+				}
+			}
+			$r['cumplimiento'] = $r['programados'] ? (int)round($r['asistidos'] / $r['programados'] * 100) : null;
+			$r['puntualidad']  = $r['asistidos'] ? (int)round($r['puntuales'] / $r['asistidos'] * 100) : null;
+			$r['promAtraso']   = $r['atrasos'] ? (int)round($r['minAtraso'] / $r['atrasos']) : 0;
+			return $r;
+		}
+
+		/*
+		| La lista: una fila por empleado con sus cifras y su jornada de hoy,
+		| primero los que piden atención (faltas, atrasos, sin salida).
+		| $resumen: las cifras de todos y, si el rango llega a hoy, cuántos
+		| con clase hoy ya marcaron.
+		*/
+		public function asistenciaEmpleados(array $f, ?array &$resumen = null): array{
+			$emps   = $this->empleadosAsistencia($f);
+			$ids    = array_map('intval', array_column($emps, 'empleado_id'));
+			$clases = $this->clasesDeEmpleados($ids);
+			$marcas = $this->marcacionesDeEmpleados($ids, $f['desde'], $f['hasta']);
+			$hoy    = date('Y-m-d');
+
+			$filas = [];
+			$todas = [];
+			$resumenHoy = ['conClase' => 0, 'marcaron' => 0, 'pendientes' => 0, 'faltas' => 0, 'atrasos' => 0];
+			foreach ($emps as $e) {
+				$id   = (int)$e['empleado_id'];
+				$dias = $this->jornadasEmpleado($e, $clases[$id] ?? [], $marcas[$id] ?? [], $f);
+				$jHoy = $dias[$hoy] ?? null;
+				if ($jHoy && $jHoy['clases']) {
+					$resumenHoy['conClase']++;
+					if ($jHoy['entrada'] !== null) { $resumenHoy['marcaron']++; }
+					if ($jHoy['estado'] === 'pendiente') { $resumenHoy['pendientes']++; }
+					if ($jHoy['estado'] === 'falta') { $resumenHoy['faltas']++; }
+					if ($jHoy['estado'] === 'atraso') { $resumenHoy['atrasos']++; }
+				}
+				$todas = array_merge($todas, array_values($dias));
+				$filas[] = $e + [
+					'r'           => $this->resumirJornadas($dias),
+					'hoy'         => $jHoy,
+					'conHorario'  => !empty($clases[$id]),
+					'horario'     => $clases[$id] ?? [],
+				];
+			}
+			usort($filas, static fn($a, $b) =>
+				[$b['r']['faltas'], $b['r']['atrasos'], $b['r']['sinSalida'], $a['empleado_nombre']]
+				<=> [$a['r']['faltas'], $a['r']['atrasos'], $a['r']['sinSalida'], $b['empleado_nombre']]);
+
+			$resumen = $this->resumirJornadas($todas) + [
+				'empleados'     => count($filas),
+				'conFaltas'     => count(array_filter($filas, static fn($x) => $x['r']['faltas'] > 0)),
+				'conAtrasos'    => count(array_filter($filas, static fn($x) => $x['r']['atrasos'] > 0)),
+				'conSinSalida'  => count(array_filter($filas, static fn($x) => $x['r']['sinSalida'] > 0)),
+				'sinHorario'    => count(array_filter($filas, static fn($x) => !$x['conHorario'])),
+				'incluyeHoy'    => $f['desde'] <= $hoy && $hoy <= $f['hasta'],
+				'hoy'           => $resumenHoy,
+			];
+			return $filas;
+		}
+
+		/** El detalle de un empleado, o null si no existe o es de otra sede. */
+		public function asistenciaEmpleado(int $empleadoId, array $f): ?array{
+			if ($empleadoId <= 0) { return null; }
+			$emp = $this->empleadosAsistencia($f, $empleadoId)[0] ?? null;
+			if (!$emp) { return null; }
+			$clases = $this->clasesDeEmpleados([$empleadoId])[$empleadoId] ?? [];
+			$marcas = $this->marcacionesDeEmpleados([$empleadoId], $f['desde'], $f['hasta'])[$empleadoId] ?? [];
+			$dias   = $this->jornadasEmpleado($emp, $clases, $marcas, $f);
+			return [
+				'empleado' => $emp,
+				'horario'  => $clases,
+				'dias'     => $dias,
+				'resumen'  => $this->resumirJornadas($dias),
+			];
 		}
 
 		public function ingresosLugarEntr($fecha_inicio, $fecha_fin){		

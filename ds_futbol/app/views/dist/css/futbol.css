@@ -1458,7 +1458,8 @@
 
 /* El avance queda a la vista al recorrer la lista. */
 .ds-toma__barra {
-    position: sticky; top: 3.5rem; z-index: 5;
+    /* --toma-arriba: la barra del menú, sólo si está fija (lo mide el script). */
+    position: sticky; top: var(--toma-arriba, 3.5rem); z-index: 5;
     background: var(--bs-body-bg); border: 1px solid var(--bs-border-color);
     border-radius: var(--bs-border-radius-lg); padding: .65rem .9rem; margin-bottom: .75rem;
     box-shadow: 0 .25rem .75rem rgba(0, 0, 0, .06);
@@ -1477,6 +1478,42 @@
 .ds-toma__alumno--marcado { border-left-color: var(--bs-success); }
 /* Marcado pero aún sólo en el celular (sin enviar): el borde en ámbar. */
 .ds-toma__alumno--celular { border-left-color: var(--bs-warning); }
+
+/* Clase con varios horarios: la lista en grupos, uno por horario. La
+   cabecera del grupo se queda fija debajo de la barra de avance
+   (--toma-barra-alto lo pone el script) mientras se recorre ese grupo. */
+.ds-toma__lista--grupos { gap: 1rem; }
+.ds-toma__grupo { min-width: 0; }
+.ds-toma__grupo[hidden] { display: none; }
+.ds-toma__grupo-cab {
+    position: sticky; top: calc(var(--toma-arriba, 3.5rem) + var(--toma-barra-alto, 0px) + .25rem); z-index: 4;
+    display: flex; align-items: center; gap: .5rem .75rem;
+    padding: .45rem .5rem .45rem .85rem; margin-bottom: .5rem;
+    background: var(--bs-secondary-bg); color: var(--bs-emphasis-color);
+    border: 1px solid var(--bs-border-color); border-left: 4px solid var(--bs-primary);
+    border-radius: var(--bs-border-radius-lg);
+    box-shadow: 0 .15rem .5rem rgba(0, 0, 0, .06);
+}
+.ds-toma__grupo--completo .ds-toma__grupo-cab { border-left-color: var(--bs-success); }
+.ds-toma__grupo-texto { flex: 1 1 auto; min-width: 0; line-height: 1.25; }
+.ds-toma__grupo-titulo { display: block; font-weight: 700; font-size: .95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ds-toma__grupo-sub { display: block; font-size: .75rem; color: var(--bs-secondary-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ds-toma__grupo-cuenta {
+    flex: none; padding: .15rem .55rem; border-radius: 999px;
+    font-size: .85rem; font-weight: 700; font-variant-numeric: tabular-nums;
+    background: var(--bs-body-bg); border: 1px solid var(--bs-border-color);
+}
+.ds-toma__grupo--completo .ds-toma__grupo-cuenta { background: var(--bs-success-bg-subtle); color: var(--bs-success-text-emphasis); border-color: var(--bs-success-border-subtle); }
+.ds-toma__grupo-todos {
+    flex: none; display: inline-flex; align-items: center; gap: .35rem;
+    min-height: 2.5rem; padding: .25rem .75rem; border-radius: var(--bs-border-radius);
+    border: 1px solid var(--bs-success); background: var(--bs-body-bg); color: var(--bs-success-text-emphasis);
+    font-size: .85rem; font-weight: 600;
+}
+.ds-toma__grupo-todos:hover:not(:disabled) { background: var(--bs-success); color: #fff; }
+.ds-toma__grupo-todos:focus-visible { outline: 2px solid var(--bs-emphasis-color); outline-offset: 2px; }
+.ds-toma__grupo-todos:disabled { opacity: .45; border-color: var(--bs-border-color); color: var(--bs-secondary-color); }
+.ds-toma__grupo-lista { display: grid; gap: .6rem; margin: 0; }
 
 /* =========================================================================
    ASISTENCIA SIN CONEXIÓN (PWA): franja de estado arriba de la toma y de
@@ -1585,6 +1622,12 @@
 @media (max-width: 399.98px) {
     .ds-toma__largo { display: none; }
     .ds-toma__corto { display: inline; }
+}
+@media (max-width: 374.98px) {
+    /* Teléfonos angostos (360 px): el botón del grupo sólo con el icono
+       (lleva su aria-label), para que el nombre del grupo no se corte. */
+    .ds-toma__grupo-todos { padding: .25rem .65rem; }
+    .ds-toma__grupo-todos span { display: none; }
 }
 
 /* =========================================================================

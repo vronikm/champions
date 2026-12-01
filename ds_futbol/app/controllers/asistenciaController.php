@@ -975,6 +975,11 @@
 				ksort($c['dias']);
 				foreach ($c['horarios'] as &$h) { ksort($h['dias']); $h['lugares'] = array_keys($h['lugares']); }
 				unset($h);
+				/* Los horarios de la clase en orden natural: «Grupo de 4 a 5 años»
+				   antes que «Grupo de 10 a 11 años» (alfabético los invertía). Es el
+				   orden de los grupos en la toma de asistencia. */
+				uasort($c['horarios'], static fn($a, $b) => strnatcasecmp($a['nombre'] . ' ' . $a['detalle'], $b['nombre'] . ' ' . $b['detalle'])
+				                                           ?: strnatcasecmp($a['sede'], $b['sede']));
 			}
 			unset($c);
 			return $clases;
@@ -1083,7 +1088,8 @@
 		 *   puede      ¿puede la sesión tomarla? (puedeTomarAsistencia en alguno)
 		 *   dia_clase  ¿hay clase ese día? Si no, la lista trae a todos
 		 *   usados     los horarios cuyos alumnos van en la lista
-		 *   alumnos    los de alumnosParaAsistencia, sin repetir, cada uno con su 'horario'
+		 *   alumnos    los de alumnosParaAsistencia, sin repetir, cada uno con su
+		 *              'horario', ordenados por horario y apellidos
 		 */
 		public function claseParaAsistencia(int $profesor, string $franja, string $fecha): ?array {
 			if (!preg_match('/^\d{4}-\d{4}$/', $franja)) { return null; }
@@ -1109,8 +1115,11 @@
 					$r['alumnos'][] = $a + ['horario' => $id];
 				}
 			}
-			usort($r['alumnos'], static fn($a, $b) => [mb_strtolower((string)$a['apellidos']), mb_strtolower((string)$a['nombres'])]
-			                                          <=> [mb_strtolower((string)$b['apellidos']), mb_strtolower((string)$b['nombres'])]);
+			/* Por horario (en el orden de la clase) y, dentro, por apellidos: la
+			   toma los muestra en grupos, uno por horario. */
+			$orden = array_flip(array_keys($clase['horarios']));
+			usort($r['alumnos'], static fn($a, $b) => [$orden[$a['horario']] ?? PHP_INT_MAX, mb_strtolower((string)$a['apellidos']), mb_strtolower((string)$a['nombres'])]
+			                                          <=> [$orden[$b['horario']] ?? PHP_INT_MAX, mb_strtolower((string)$b['apellidos']), mb_strtolower((string)$b['nombres'])]);
 			return $r;
 		}
 

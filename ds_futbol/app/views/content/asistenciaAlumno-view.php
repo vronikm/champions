@@ -70,16 +70,45 @@
 	$MESES = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 	$fechaLarga = static fn(string $f) => $LARGOS[(int)date('N', strtotime($f))] . ' ' . (int)date('j', strtotime($f)) . ' de ' . $MESES[(int)date('n', strtotime($f))];
 
+	/*
+	| Los grupos de la clase, uno por horario (2026-12-01). Lo que comparten
+	| todos (sede, lugar, días) se dice una vez arriba; cada grupo lleva sólo
+	| lo que lo distingue. Una clase suele ser varios horarios con el MISMO
+	| nombre («14h40-15h40») y distinto detalle («Grupo de 4 a 5 años»): ahí
+	| el título del grupo es el detalle.
+	*/
+	$dec = static fn($v) => html_entity_decode(trim((string)$v), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+	$hs = $clase['clase']['horarios'];
+	$diasDe  = static fn(array $hh) => implode(' ', array_map(static fn($d) => $DIAS[(int)$d] ?? '', $hh['dias']));
+	$lugarDe = static fn(array $hh) => implode(' · ', array_filter(array_merge([$hh['sede']], $hh['lugares']), 'strlen'));
+	$todosIguales = static fn(callable $f) => count(array_unique(array_map(static fn($hh) => mb_strtolower($dec($f($hh))), $hs))) <= 1;
+	$mismoNombre = $todosIguales(static fn($hh) => $hh['nombre']);
+	$mismoLugar  = $todosIguales($lugarDe);
+	$mismosDias  = $todosIguales($diasDe);
+	$primero = $hs ? reset($hs) : null;
+	$comun = $primero ? implode(' · ', array_filter([$mismoLugar ? $dec($lugarDe($primero)) : '', $mismosDias ? $diasDe($primero) : ''], 'strlen')) : '';
+	$grupos = [];
+	foreach ($hs as $hid => $hh) {
+		$conDetalle = count($hs) > 1 && $mismoNombre && $dec($hh['detalle']) !== '';
+		$grupos[(int)$hid] = [
+			'titulo' => $dec($conDetalle ? $hh['detalle'] : $hh['nombre']),
+			'sub'    => implode(' · ', array_filter([
+				$conDetalle ? '' : $dec($hh['detalle']),
+				$mismoLugar ? '' : $dec($lugarDe($hh)),
+				$mismosDias ? '' : $diasDe($hh),
+			], 'strlen')),
+		];
+	}
+
 	/* Lo que necesita el script, en JSON dentro de la página. */
 	$datosJs = [
 		'horario' => $horario_id,
 		'horarios'=> array_map('intval', $horariosClase),
 		'profesor'=> $profesorClase,
 		'franja'  => $franja,
-		/* En una clase con varios horarios, cada alumno muestra el suyo. */
-		'nombresHorario' => $esClase && count($clase['clase']['horarios']) > 1
-			? (object)array_map(static fn($hh) => html_entity_decode(trim((string)$hh['nombre'] . ($hh['detalle'] ? ' · ' . $hh['detalle'] : '')), ENT_QUOTES | ENT_HTML5, 'UTF-8'), $clase['clase']['horarios'])
-			: (object)[],
+		/* En una clase con varios horarios, la lista va en grupos, uno por
+		   horario, en el orden de la clase (ya vienen así ordenados). */
+		'grupos'  => (object)$grupos,
 		'fecha'   => $fecha,
 		'hoy'     => $hoy,
 		'url'     => APP_URL . 'app/ajax/asistenciaAjax.php',
@@ -141,12 +170,14 @@
 								<div class="ds-toma__horario"><?php echo $cc['inicio'] !== '' ? $h($cc['inicio'] . ' – ' . $cc['fin']) : 'Sin hora'; ?>
 									<?php if ($cc['profesor_nombre'] !== ''): ?><span class="fw-normal text-body-secondary">· <?php echo $h($cc['profesor_nombre']); ?></span><?php endif; ?>
 								</div>
-								<ul class="toma-horarios" id="toma-horarios">
-									<?php foreach ($cc['horarios'] as $hid => $hh): ?>
+								<?php if ($comun !== ''): ?>
+									<div class="toma-comun"><i class="fas fa-location-dot me-1" aria-hidden="true"></i><?php echo $h($comun); ?></div>
+								<?php endif; ?>
+								<ul class="toma-horarios<?php echo count($cc['horarios']) > 1 ? ' toma-horarios--grupos' : ''; ?>" id="toma-horarios"
+								    aria-label="<?php echo count($cc['horarios']) > 1 ? count($cc['horarios']) . ' grupos en esta clase' : 'Horario'; ?>">
+									<?php foreach ($cc['horarios'] as $hid => $hh): $g = $grupos[(int)$hid]; ?>
 										<li data-horario="<?php echo (int)$hid; ?>" class="<?php echo in_array($hid, $clase['usados'], true) ? '' : 'toma-horarios--fuera'; ?>">
-											<strong><?php echo $h($hh['nombre']); ?></strong><?php if ($hh['detalle']): ?> <span class="text-body-secondary">· <?php echo $h($hh['detalle']); ?></span><?php endif; ?>
-											<span class="toma-horarios__datos"><?php echo implode(' ', array_map(static fn($d) => $DIAS[(int)$d] ?? '', $hh['dias'])); ?>
-												· <?php echo $h(implode(' · ', array_filter(array_merge([$hh['sede']], $hh['lugares']), 'strlen'))); ?></span>
+											<strong><?php echo $h($g['titulo']); ?></strong><?php if ($g['sub'] !== ''): ?> <span class="toma-horarios__datos"><?php echo $h($g['sub']); ?></span><?php endif; ?>
 										</li>
 									<?php endforeach; ?>
 								</ul>
@@ -308,46 +339,95 @@
 
 		function el(tag, clase, texto) { var e = document.createElement(tag); if (clase) e.className = clase; if (texto != null) e.textContent = texto; return e; }
 
-		/* Cuántos horarios entran en la lista de hoy: con uno solo, el rótulo sobra. */
-		var usadosAhora = 0;
+		/*
+		| La lista. Con varios horarios en la clase va EN GRUPOS, uno por
+		| horario, en el orden en que llegan los alumnos (el servidor los
+		| ordena por horario y apellidos). Cada grupo tiene su cabecera, que
+		| se queda arriba al recorrerlo, con cuántos van marcados y un botón
+		| para marcar presentes a los que falten de ESE grupo. Con un solo
+		| horario, la lista de siempre.
+		*/
+		var GRUPOS = D.grupos || {};
+		/* Los alumnos de cada grupo, en el orden de la lista. */
+		var grupos = [];
+		function ficha(a) {
+			var li = el('li', 'ds-toma__alumno'); li.dataset.id = a.id;
+			var p = PAGOS[a.id];
+			li.dataset.pago = p ? p.estado : '';
+			var quien = el('div', 'ds-toma__quien');
+			quien.appendChild(el('div', 'ds-toma__nombre', a.apellidos + ' ' + a.nombres));
+			var meta = el('div', 'ds-toma__meta');
+			if (p && PAGO[p.estado]) {
+				var chip = el('span', 'ds-toma__pago ds-toma__pago--' + p.estado);
+				chip.innerHTML = '<i class="fas ' + PAGO[p.estado].icono + '" aria-hidden="true"></i>';
+				chip.appendChild(document.createTextNode(etiquetaPago(p)));
+				meta.appendChild(chip);
+			}
+			meta.appendChild(el('span', '', a.categoria ? 'Categoría ' + a.categoria : ''));
+			meta.appendChild(el('span', 'ds-toma__guardado'));
+			quien.appendChild(meta);
+			li.appendChild(quien);
+			var grupo = el('div', 'ds-toma__opciones'); grupo.setAttribute('role', 'group');
+			grupo.setAttribute('aria-label', 'Asistencia de ' + a.nombres + ' ' + a.apellidos);
+			ESTADOS.forEach(function (e) {
+				var b = el('button', 'ds-toma__opcion'); b.type = 'button'; b.dataset.estado = e.v;
+				b.innerHTML = '<span class="ds-toma__largo"></span><span class="ds-toma__corto"></span>';
+				b.firstChild.textContent = e.texto; b.lastChild.textContent = e.corto;
+				grupo.appendChild(b);
+			});
+			li.appendChild(grupo);
+			return li;
+		}
 		function pintar() {
-			var vistos = {};
-			alumnos.forEach(function (a) { vistos[horarioDe[a.id]] = true; });
-			usadosAhora = Object.keys(vistos).length;
-			lista.innerHTML = '';
-			document.getElementById('toma-vacia').classList.toggle('d-none', alumnos.length > 0);
+			var porHorario = {};
+			grupos = [];
 			alumnos.forEach(function (a) {
-				var li = el('li', 'ds-toma__alumno'); li.dataset.id = a.id;
-				var p = PAGOS[a.id];
-				li.dataset.pago = p ? p.estado : '';
-				var quien = el('div', 'ds-toma__quien');
-				quien.appendChild(el('div', 'ds-toma__nombre', a.apellidos + ' ' + a.nombres));
-				var meta = el('div', 'ds-toma__meta');
-				if (p && PAGO[p.estado]) {
-					var chip = el('span', 'ds-toma__pago ds-toma__pago--' + p.estado);
-					chip.innerHTML = '<i class="fas ' + PAGO[p.estado].icono + '" aria-hidden="true"></i>';
-					chip.appendChild(document.createTextNode(etiquetaPago(p)));
-					meta.appendChild(chip);
+				var hid = horarioDe[a.id];
+				if (!porHorario[hid]) { porHorario[hid] = { horario: hid, alumnos: [] }; grupos.push(porHorario[hid]); }
+				porHorario[hid].alumnos.push(a);
+			});
+			var agrupar = grupos.length > 1;
+			lista.innerHTML = '';
+			lista.classList.toggle('ds-toma__lista--grupos', agrupar);
+			document.getElementById('toma-vacia').classList.toggle('d-none', alumnos.length > 0);
+			grupos.forEach(function (g) {
+				var destino = lista;
+				if (agrupar) {
+					var info = GRUPOS[g.horario] || { titulo: 'Horario ' + g.horario, sub: '' };
+					var caja = el('li', 'ds-toma__grupo'); caja.dataset.horario = g.horario;
+					var cab = el('div', 'ds-toma__grupo-cab'); cab.id = 'toma-grupo-' + g.horario;
+					var txt = el('div', 'ds-toma__grupo-texto');
+					txt.appendChild(el('span', 'ds-toma__grupo-titulo', info.titulo));
+					if (info.sub) { txt.appendChild(el('span', 'ds-toma__grupo-sub', info.sub)); }
+					cab.appendChild(txt);
+					cab.appendChild(el('span', 'ds-toma__grupo-cuenta'));
+					var bt = el('button', 'ds-toma__grupo-todos'); bt.type = 'button'; bt.dataset.horario = g.horario;
+					bt.innerHTML = '<i class="fas fa-check-double" aria-hidden="true"></i><span>Presentes</span>';
+					bt.title = 'Marcar presentes a los alumnos sin marcar de ' + info.titulo;
+					bt.setAttribute('aria-label', bt.title);
+					cab.appendChild(bt);
+					caja.appendChild(cab);
+					destino = el('ol', 'ds-toma__grupo-lista list-unstyled');
+					destino.setAttribute('aria-labelledby', cab.id);
+					caja.appendChild(destino);
+					lista.appendChild(caja);
 				}
-				meta.appendChild(el('span', '', a.categoria ? 'Categoría ' + a.categoria : ''));
-				var nh = (D.nombresHorario || {})[horarioDe[a.id]];
-				if (nh && usadosAhora > 1) { meta.appendChild(el('span', 'toma-alumno__horario', nh)); }
-				meta.appendChild(el('span', 'ds-toma__guardado'));
-				quien.appendChild(meta);
-				li.appendChild(quien);
-				var grupo = el('div', 'ds-toma__opciones'); grupo.setAttribute('role', 'group');
-				grupo.setAttribute('aria-label', 'Asistencia de ' + a.nombres + ' ' + a.apellidos);
-				ESTADOS.forEach(function (e) {
-					var b = el('button', 'ds-toma__opcion'); b.type = 'button'; b.dataset.estado = e.v;
-					b.innerHTML = '<span class="ds-toma__largo"></span><span class="ds-toma__corto"></span>';
-					b.firstChild.textContent = e.texto; b.lastChild.textContent = e.corto;
-					grupo.appendChild(b);
-				});
-				li.appendChild(grupo);
-				lista.appendChild(li);
-				fila(a.id);
+				g.alumnos.forEach(function (a) { destino.appendChild(ficha(a)); fila(a.id); });
 			});
 			filtros(); filtrar(); resumen();
+		}
+
+		/* La cuenta de cada grupo («3/6») y su botón, al día con las marcas. */
+		function cuentasGrupos() {
+			grupos.forEach(function (g) {
+				var caja = lista.querySelector('.ds-toma__grupo[data-horario="' + g.horario + '"]'); if (!caja) return;
+				var hechas = g.alumnos.filter(function (a) { return pend[a.id] || confirmada[a.id]; }).length;
+				var c = caja.querySelector('.ds-toma__grupo-cuenta');
+				c.textContent = hechas + '/' + g.alumnos.length;
+				c.title = hechas + ' de ' + g.alumnos.length + ' marcados';
+				caja.classList.toggle('ds-toma__grupo--completo', hechas === g.alumnos.length);
+				caja.querySelector('.ds-toma__grupo-todos').disabled = hechas === g.alumnos.length;
+			});
 		}
 
 		/* Botones «Todos · En mora · Al día · Beca · Sin pagos» con su cifra. Sólo
@@ -421,6 +501,7 @@
 				estado.classList.add('text-warning-emphasis');
 			}
 			document.getElementById('toma-todos').disabled = marcados === alumnos.length;
+			cuentasGrupos();
 			franja();
 		}
 
@@ -516,28 +597,61 @@
 				});
 		}
 
+		/* Presentes a los que aún no tienen marca, de toda la lista o de un grupo. */
+		function todosPresentes(de, nombreGrupo) {
+			var faltan = de.filter(function (a) { return !(pend[a.id] || confirmada[a.id]); });
+			if (!faltan.length) return;
+			var texto = faltan.length === 1 ? 'Se marcará como presente al alumno sin marcar' : 'Se marcarán como presentes los ' + faltan.length + ' alumnos sin marcar';
+			Swal.fire({ icon: 'question', title: 'Marcar presentes', text: texto + (nombreGrupo ? ' de «' + nombreGrupo + '».' : '.'),
+				showCancelButton: true, confirmButtonText: 'Sí, marcar', cancelButtonText: 'Cancelar' })
+				.then(function (r) { if (r.isConfirmed) { faltan.forEach(function (a) { marcar(a.id, 'P'); }); } });
+		}
+
 		lista.addEventListener('click', function (ev) {
+			var t = ev.target.closest('.ds-toma__grupo-todos');
+			if (t) {
+				var g = grupos.filter(function (x) { return String(x.horario) === t.dataset.horario; })[0];
+				if (g) { todosPresentes(g.alumnos, (GRUPOS[g.horario] || {}).titulo || ''); }
+				return;
+			}
 			var b = ev.target.closest('.ds-toma__opcion'); if (!b) return;
 			var id = b.closest('li').dataset.id;
 			if ((pend[id] || confirmada[id]) === b.dataset.estado && !avisos[id]) return;   /* ya es esa */
 			marcar(id, b.dataset.estado);
 		});
 
-		document.getElementById('toma-todos').addEventListener('click', function () {
-			var faltan = alumnos.filter(function (a) { return !(pend[a.id] || confirmada[a.id]); });
-			if (!faltan.length) return;
-			Swal.fire({ icon: 'question', title: 'Marcar presentes', text: 'Se marcarán como presentes los ' + faltan.length + ' alumnos sin marcar.',
-				showCancelButton: true, confirmButtonText: 'Sí, marcar', cancelButtonText: 'Cancelar' })
-				.then(function (r) { if (r.isConfirmed) { faltan.forEach(function (a) { marcar(a.id, 'P'); }); } });
-		});
+		document.getElementById('toma-todos').addEventListener('click', function () { todosPresentes(alumnos, ''); });
+
+		/*
+		| Dónde se quedan fijas la barra de avance y, debajo, la cabecera de
+		| cada grupo. --toma-arriba: lo que ocupa la barra del menú SÓLO si
+		| está fija (en el celular se va al bajar; ANTES la barra de avance
+		| igual dejaba su hueco de 3,5 rem y por él se veían pasar las fichas).
+		| --toma-barra-alto: la altura de la barra de avance.
+		*/
+		var barra = document.getElementById('toma-barra');
+		var menu = document.querySelector('.app-header');
+		var toma = document.querySelector('.ds-toma');
+		function medirFijos() {
+			var pos = menu ? getComputedStyle(menu).position : '';
+			toma.style.setProperty('--toma-arriba', (pos === 'fixed' || pos === 'sticky' ? menu.offsetHeight : 0) + 'px');
+			if (barra) { toma.style.setProperty('--toma-barra-alto', barra.offsetHeight + 'px'); }
+		}
+		medirFijos();
+		window.addEventListener('resize', medirFijos);
+		if (barra && window.ResizeObserver) { new ResizeObserver(medirFijos).observe(barra); }
 
 		function filtrar() {
 			var q = document.getElementById('toma-buscar').value.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 			var visibles = 0;
-			lista.querySelectorAll('li').forEach(function (li) {
+			lista.querySelectorAll('li.ds-toma__alumno').forEach(function (li) {
 				var t = li.querySelector('.ds-toma__nombre').textContent.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 				li.hidden = (q !== '' && t.indexOf(q) === -1) || (filtroPago !== '' && li.dataset.pago !== filtroPago);
 				if (!li.hidden) { visibles++; }
+			});
+			/* Un grupo sin nadie a la vista, fuera. */
+			lista.querySelectorAll('li.ds-toma__grupo').forEach(function (g) {
+				g.hidden = !g.querySelector('li.ds-toma__alumno:not([hidden])');
 			});
 			document.getElementById('toma-sin-resultados').classList.toggle('d-none', !alumnos.length || visibles > 0);
 		}
@@ -605,12 +719,16 @@
 	</script>
 	<?php endif; ?>
 	<style>
-		.toma-horarios { list-style: none; margin: .4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
+		.toma-comun { margin-top: .2rem; font-size: .85rem; color: var(--bs-secondary-color); overflow-wrap: anywhere; }
+		.toma-horarios { list-style: none; margin: .45rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
 		.toma-horarios li { font-size: .85rem; padding: .35rem .55rem; border-radius: var(--bs-border-radius); background: var(--bs-tertiary-bg); }
 		.toma-horarios li.toma-horarios--fuera { opacity: .55; text-decoration: line-through; }
 		.toma-horarios__datos { display: block; color: var(--bs-secondary-color); font-size: .8rem; }
-		.toma-alumno__horario { display: inline-block; font-size: .75rem; font-weight: 600; padding: .05rem .45rem; border-radius: 999px;
-		                         background: var(--bs-info-bg-subtle); color: var(--bs-info-text-emphasis); }
+		/* Varios grupos: etiquetas en línea, no una ficha por horario (en el
+		   celular cuatro fichas empujaban la lista fuera de la pantalla). */
+		.toma-horarios--grupos { flex-direction: row; flex-wrap: wrap; }
+		.toma-horarios--grupos li { padding: .2rem .6rem; border-radius: 999px; font-size: .8rem; }
+		.toma-horarios--grupos .toma-horarios__datos { display: inline; font-size: .75rem; }
 	</style>
   </body>
 </html>

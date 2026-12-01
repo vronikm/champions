@@ -25,6 +25,7 @@ if (!function_exists('ds_vistas_modulo')) {
             'league'     => $raiz . '/ds_league/config/vistas.php',
             'insights'   => $raiz . '/ds_insights/config/vistas.php',
             'check'      => $raiz . '/ds_check/config/vistas.php',
+            'natacion'   => $raiz . '/ds_natacion/config/vistas.php',
         ];
 
         if (!isset($ubicaciones[$modulo]) || !is_file($ubicaciones[$modulo])) {

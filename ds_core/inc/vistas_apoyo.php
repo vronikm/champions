@@ -114,4 +114,18 @@ return [
         'reciboPago'      => ['reservaList', 'monederoList'],
         'reciboPdf'       => ['reciboPago'],
     ],
+    /* Natación (2026-12-01): los formularios y fichas heredan el permiso de
+       su lista; el recibo, el de Ingresos o el de Cobrar (quien cobra lo
+       imprime). */
+    'natacion' => [
+        'nadadorForm'       => ['nadadorList'],
+        'nadadorFicha'      => ['nadadorList'],
+        'representanteForm' => ['representanteList', 'nadadorList'],
+        'cursoForm'         => ['cursoList'],
+        'cursoInscritos'    => ['cursoList'],
+        'instructorForm'    => ['instructorList'],
+        'piscinaForm'       => ['piscinaList'],
+        'reciboVer'         => ['ingresoList', 'cobroForm'],
+        'egresoForm'        => ['egresoList'],
+    ],
 ];

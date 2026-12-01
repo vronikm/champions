@@ -1,0 +1,151 @@
+/* ==========================================================================
+   DigiSports Natación — estilos propios del módulo
+   --------------------------------------------------------------------------
+   El armazón (AdminLTE 4, core.css) es común. Aquí sólo lo de Natación:
+   indicadores, tablas que en el teléfono se leen como fichas, la taquilla
+   (Cobrar) y el recibo imprimible.
+
+   Acento: #0369a1, celeste agua oscuro. El token --ds-natacion (#38bdf8)
+   es para el fondo oscuro del Hub; con texto blanco encima da 2.1 de
+   contraste. #0369a1 da 5.9 (AA). Medido.
+   ========================================================================== */
+
+:root { --nt-acento: #0369a1; --nt-acento-suave: rgba(3, 105, 161, .10); }
+
+/* ---------- Indicadores del panel ---------- */
+.nt-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .75rem; margin-bottom: 1rem; }
+.nt-kpi {
+    background: var(--bs-body-bg); border: 1px solid var(--bs-border-color); border-radius: .75rem;
+    padding: .85rem 1rem; display: flex; gap: .75rem; align-items: center; min-width: 0;
+    text-decoration: none; color: inherit;
+}
+a.nt-kpi:hover { border-color: var(--nt-acento); }
+.nt-kpi__icono {
+    flex: 0 0 2.5rem; height: 2.5rem; border-radius: .6rem; display: grid; place-items: center;
+    background: var(--nt-acento-suave); color: var(--nt-acento); font-size: 1.1rem;
+}
+.nt-kpi__icono.is-verde { background: rgba(21, 128, 61, .12); color: #15803d; }
+.nt-kpi__icono.is-rojo  { background: rgba(185, 28, 28, .10); color: #b91c1c; }
+.nt-kpi__icono.is-ambar { background: rgba(180, 83, 9, .12); color: #b45309; }
+.nt-kpi__valor { font-size: 1.35rem; font-weight: 700; line-height: 1.1; white-space: nowrap; }
+.nt-kpi__texto { font-size: .8rem; color: var(--bs-secondary-color); }
+[data-bs-theme="dark"] .nt-kpi__icono { color: #7dd3fc; }
+
+/* ---------- Barra de filtro de los listados ---------- */
+.nt-barra { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; margin-bottom: .75rem; }
+.nt-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+.nt-chip { border-radius: 2rem; --bs-btn-color: var(--bs-body-color); --bs-btn-border-color: var(--bs-border-color); --bs-btn-hover-bg: var(--bs-tertiary-bg); }
+.nt-chip span { margin-left: .2rem; font-weight: 700; opacity: .75; }
+.nt-chip.is-activo { --bs-btn-bg: var(--nt-acento); --bs-btn-border-color: var(--nt-acento); --bs-btn-color: #fff; --bs-btn-hover-bg: var(--nt-acento); --bs-btn-hover-color: #fff; }
+.nt-buscar { position: relative; width: 18rem; max-width: 100%; }
+.nt-buscar i { position: absolute; left: .65rem; top: 50%; transform: translateY(-50%); color: var(--bs-secondary-color); font-size: .8rem; pointer-events: none; }
+.nt-buscar .form-control { padding-left: 1.9rem; }
+.nt-contador { font-size: .85rem; color: var(--bs-secondary-color); padding: .5rem 0 0; }
+.nt-vacio { text-align: center; color: var(--bs-secondary-color); padding: 2rem 1rem; }
+
+/* ---------- Tablas ---------- */
+.nt-tabla td, .nt-tabla th { vertical-align: middle; }
+.nt-tabla .nt-acciones { text-align: right; white-space: nowrap; }
+.nt-tabla .nt-acciones .btn + .btn, .nt-tabla .nt-acciones form + .btn, .nt-tabla .nt-acciones .btn + form { margin-left: .25rem; }
+.nt-tabla .nt-acciones form { display: inline; }
+.nt-tabla tr.is-inactivo td { opacity: .6; }
+.nt-tabla tr.is-anulado td { text-decoration: line-through; opacity: .6; }
+.nt-tabla tr.is-anulado td.nt-acciones { text-decoration: none; opacity: 1; }
+.nt-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nt-sub { display: block; font-size: .8rem; color: var(--bs-secondary-color); }
+.nt-alerta-medica { color: #b91c1c; }
+
+/* En el teléfono cada fila es una ficha: sin desplazamiento lateral. */
+@media (max-width: 767.98px) {
+    .nt-tabla thead { display: none; }
+    .nt-tabla, .nt-tabla tbody, .nt-tabla tr, .nt-tabla td { display: block; width: 100%; }
+    .nt-tabla tr { border: 1px solid var(--bs-border-color); border-radius: .6rem; margin-bottom: .6rem; padding: .35rem .25rem; background: var(--bs-body-bg); }
+    .nt-tabla td { border: 0; padding: .25rem .6rem; display: flex; justify-content: space-between; gap: 1rem; text-align: right; }
+    .nt-tabla td::before { content: attr(data-label); font-weight: 600; color: var(--bs-secondary-color); text-align: left; flex: 0 0 auto; }
+    .nt-tabla td[data-label=""]::before, .nt-tabla td:not([data-label])::before { content: none; }
+    .nt-tabla td.nt-principal { font-size: 1.05rem; text-align: left; display: block; }
+    .nt-tabla td.nt-acciones { justify-content: flex-end; padding-top: .5rem; }
+    .nt-tabla td.nt-num { text-align: right; }
+    .nt-buscar { width: 100%; }
+    .table-responsive:has(.nt-tabla) { overflow-x: visible; }
+}
+
+/* Dedos: objetivos de 44 px en pantallas táctiles. */
+@media (pointer: coarse) {
+    .nt-chip, .nt-tabla .btn-sm, .nt-cobro .btn, .nt-touch .btn { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; }
+    .nt-buscar .form-control, .nt-cobro .form-control, .nt-cobro .form-select { min-height: 44px; }
+    .nt-form .form-control, .nt-form .form-select { min-height: 44px; }
+}
+
+/* ---------- Formularios ---------- */
+.nt-seccion { font-size: .8rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--nt-acento);
+              border-bottom: 1px solid var(--bs-border-color); padding-bottom: .35rem; margin: 1.25rem 0 .75rem; }
+[data-bs-theme="dark"] .nt-seccion { color: #7dd3fc; }
+.nt-seccion:first-child { margin-top: 0; }
+.nt-requerido::after { content: " *"; color: #b91c1c; }
+.nt-aviso { font-size: .85rem; border-left: 3px solid var(--nt-acento); background: var(--nt-acento-suave); padding: .5rem .75rem; border-radius: .25rem; }
+.nt-horario-fila { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr auto; gap: .5rem; align-items: end; margin-bottom: .5rem; }
+@media (max-width: 575.98px) {
+    .nt-horario-fila { grid-template-columns: 1fr 1fr; padding: .5rem; border: 1px dashed var(--bs-border-color); border-radius: .5rem; }
+    .nt-horario-fila > :first-child { grid-column: 1 / -1; }
+}
+
+/* ---------- Ficha del nadador ---------- */
+.nt-ficha-cab { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }
+.nt-avatar { width: 3.5rem; height: 3.5rem; border-radius: 50%; display: grid; place-items: center; background: var(--nt-acento); color: #fff; font-size: 1.3rem; font-weight: 700; flex: 0 0 auto; }
+.nt-datos { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .5rem 1rem; margin: 0; }
+.nt-datos dt { font-size: .75rem; font-weight: 600; color: var(--bs-secondary-color); text-transform: uppercase; letter-spacing: .03em; }
+.nt-datos dd { margin: 0 0 .25rem; overflow-wrap: anywhere; }
+/* ds_botones_contacto() (ds_core/inc/ui.php): sus estilos viven en
+   futbol.css, que aquí no se carga. */
+.ds-perfil__contactar { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .35rem; }
+
+/* ---------- Taquilla (Cobrar) ---------- */
+.nt-cobro .nt-modo { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.nt-cobro .nt-modo .btn { padding: .65rem; }
+.nt-cobro .btn-check:checked + .btn-outline-primary { background: var(--nt-acento); border-color: var(--nt-acento); color: #fff; }
+.nt-resultados { list-style: none; margin: .25rem 0 0; padding: 0; border: 1px solid var(--bs-border-color); border-radius: .5rem; max-height: 16rem; overflow-y: auto; }
+.nt-resultados:empty { display: none; }
+.nt-resultados button { width: 100%; text-align: left; border: 0; background: transparent; padding: .6rem .75rem; border-bottom: 1px solid var(--bs-border-color-translucent); color: inherit; }
+.nt-resultados li:last-child button { border-bottom: 0; }
+.nt-resultados button:hover, .nt-resultados button:focus-visible { background: var(--nt-acento-suave); outline: none; }
+.nt-elegido { display: flex; justify-content: space-between; align-items: center; gap: .75rem; padding: .65rem .8rem; border-radius: .5rem; background: var(--nt-acento-suave); }
+.nt-mes { display: grid; grid-template-columns: auto 1fr 7.5rem; gap: .6rem; align-items: center; padding: .55rem .25rem; border-bottom: 1px solid var(--bs-border-color-translucent); }
+.nt-mes:last-child { border-bottom: 0; }
+.nt-mes .form-check-input { width: 1.4rem; height: 1.4rem; margin: 0; }
+.nt-mes .form-control { text-align: right; }
+.nt-mes.is-vencido .nt-mes__mes { color: #b91c1c; font-weight: 600; }
+.nt-entrada { display: grid; grid-template-columns: 1fr 8.5rem auto; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.nt-cantidad { display: flex; }
+.nt-cantidad .form-control { text-align: center; border-radius: 0; }
+.nt-cantidad .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.nt-cantidad .btn:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.nt-formas { display: grid; grid-template-columns: repeat(2, 1fr); gap: .4rem; }
+.nt-total { display: flex; justify-content: space-between; align-items: center; gap: 1rem; font-size: 1.15rem; }
+.nt-total strong { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
+/* En el teléfono el total y el botón van en una barra fija abajo: se ven
+   mientras se marcan los meses, que están arriba. (Un sticky dentro de la
+   tarjeta «Pago» sólo se pegaba cuando esa tarjeta ya estaba a la vista.) */
+.nt-cobro-barra { display: none; }
+@media (max-width: 991.98px) {
+    .nt-cobro { padding-bottom: 5.5rem; }
+    .nt-cobro-barra { display: flex; position: fixed; left: 0; right: 0; bottom: 0; z-index: 1030; align-items: center;
+                      justify-content: space-between; gap: 1rem; padding: .65rem 1rem calc(.65rem + env(safe-area-inset-bottom));
+                      background: var(--bs-body-bg); border-top: 1px solid var(--bs-border-color); box-shadow: 0 -4px 14px rgba(0,0,0,.08); }
+    .nt-cobro-barra strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; display: block; line-height: 1.1; }
+    .nt-cobro-barra .btn { min-height: 48px; padding-inline: 1.25rem; }
+    .nt-cobro-pie { display: none; }
+}
+
+/* ---------- Recibo ---------- */
+.nt-recibo { max-width: 720px; margin: 0 auto; }
+.nt-recibo__cab { display: flex; justify-content: space-between; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
+.nt-recibo__logo { max-height: 64px; max-width: 160px; object-fit: contain; }
+.nt-recibo__numero { font-size: 1.3rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.nt-sello-anulado { border: 3px solid #b91c1c; color: #b91c1c; font-weight: 800; letter-spacing: .15em; padding: .25rem .75rem; display: inline-block; transform: rotate(-4deg); }
+@media print {
+    .app-header, .app-sidebar, .app-footer, .app-content-header, .nt-no-imprimir { display: none !important; }
+    .app-main, .app-content, .container-fluid { margin: 0 !important; padding: 0 !important; }
+    .card { border: 0 !important; box-shadow: none !important; }
+    body { background: #fff !important; }
+}

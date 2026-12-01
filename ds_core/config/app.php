@@ -59,6 +59,7 @@ const DS_ARENA_URL      = DS_HUB_URL . "ds_arena/";
 const DS_LEAGUE_URL     = DS_HUB_URL . "ds_league/";
 const DS_INSIGHTS_URL   = DS_HUB_URL . "ds_insights/";
 const DS_CHECK_URL      = DS_HUB_URL . "ds_check/";
+const DS_NATACION_URL   = DS_HUB_URL . "ds_natacion/";   /* Natación: la piscina (2026-11-29) */
 
 /*----------  Recursos de interfaz compartidos  ----------*/
 /*

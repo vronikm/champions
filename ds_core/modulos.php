@@ -61,6 +61,21 @@ if (!function_exists('ds_modulos')) {
                     ['texto' => 'Carnets',  'icono' => 'fas fa-id-card', 'ruta' => 'carnets/'],
                 ],
             ],
+            /* Natación: la piscina. Nadadores, cursos, cobros (mensualidades,
+               uso de la piscina, entradas) y su caja. Ver ds_natacion/. */
+            'natacion' => [
+                'nombre'  => 'Natación',
+                'tagline' => 'Piscina, Cursos &amp; Cobros',
+                'icono'   => 'fas fa-swimmer',
+                'acento'  => 'var(--ds-natacion)',
+                'url'     => DS_NATACION_URL,
+                'activo'  => true,
+                'accesos' => [
+                    ['texto' => 'Cobrar',    'icono' => 'fas fa-cash-register',      'ruta' => 'cobroForm/'],
+                    ['texto' => 'Nadadores', 'icono' => 'fas fa-swimmer',            'ruta' => 'nadadorList/'],
+                    ['texto' => 'Cursos',    'icono' => 'fas fa-chalkboard-teacher', 'ruta' => 'cursoList/'],
+                ],
+            ],
             'arena' => [
                 'nombre'  => 'Arena',
                 'tagline' => 'Instalaciones &amp; Reservas',

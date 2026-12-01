@@ -562,6 +562,7 @@ if (!function_exists('usuario_autenticado')) {
             'league'     => 'League',
             'insights'   => 'Insights',
             'check'      => 'DigiCheck',
+            'natacion'   => 'Natación',
         ];
     }
 

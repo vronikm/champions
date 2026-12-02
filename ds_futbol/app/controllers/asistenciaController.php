@@ -1649,6 +1649,7 @@
 			$consulta_datos = "SELECT DISTINCT   /* sin las filas repetidas de un doble clic en «Agregar» */
 										A.alumno_id, A.alumno_identificacion, A.alumno_imagen,
 										A.alumno_primernombre, A.alumno_apellidopaterno,
+										A.alumno_apellidomaterno,   /* con DISTINCT, lo del ORDER BY debe estar en el SELECT (error 3065 en producción) */
 										CONCAT(A.alumno_primernombre, ' ',A.alumno_segundonombre) AS NOMBRES,
 									CONCAT(A.alumno_apellidopaterno, ' ',A.alumno_apellidomaterno) AS APELLIDOS,
 										YEAR(A.alumno_fechanacimiento) AS CATEGORIA,

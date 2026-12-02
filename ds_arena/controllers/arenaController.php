@@ -467,6 +467,45 @@ class arenaController
         $n = $this->estadosReserva()[$codigo]['nombre'] ?? $codigo;
         return $minuscula ? mb_strtolower($n, 'UTF-8') : $n;
     }
+
+    /**
+     * EL ESTADO QUE SE VE (2026-12-01)
+     *
+     * «Confirmar» se quitó de las pantallas: Pendiente, Confirmada y
+     * Cumplida (de antes) son la misma reserva viva, y confirmar una a una
+     * no le servía a nadie. Lo que sí sirve en el mostrador es si la hora
+     * ya se jugó, se está jugando o falta, y cuánto falta. La reserva
+     * cancelada sigue siendo Cancelada. reserva_estado no cambia en la base:
+     * esto sólo decide qué se muestra.
+     *
+     * Devuelve ['clave' => porjugar|enjuego|jugada|cancelada, 'texto',
+     * 'tono' (de Bootstrap), 'nota' (cuánto falta o queda, o '')].
+     * La hora es la de la aplicación (America/Guayaquil), no la de MySQL.
+     */
+    public function estadoAgenda(array $r, ?int $ahora = null): array
+    {
+        if (($r['reserva_estado'] ?? '') === 'X') {
+            return ['clave' => 'cancelada', 'texto' => 'Cancelada', 'tono' => 'secondary', 'nota' => ''];
+        }
+        $ahora ??= time();
+        $fecha = (string)($r['reserva_fecha'] ?? date('Y-m-d', $ahora));
+        $ini = strtotime($fecha . ' ' . substr((string)$r['reserva_horainicio'], 0, 5));
+        $fin = strtotime($fecha . ' ' . substr((string)$r['reserva_horafin'], 0, 5));   /* «24:00» = medianoche */
+        if ($fin <= $ini) { $fin += 86400; }
+        $lapso = static function (int $seg): string {
+            $min = max(1, (int)ceil($seg / 60));
+            return $min < 60 ? $min . ' min' : intdiv($min, 60) . ' h' . ($min % 60 ? ' ' . ($min % 60) . ' min' : '');
+        };
+        if ($ahora < $ini) {
+            /* La cuenta atrás sólo cuando falta menos de un día. */
+            return ['clave' => 'porjugar', 'texto' => 'Por jugar', 'tono' => 'primary',
+                    'nota' => $ini - $ahora < 86400 ? 'en ' . $lapso($ini - $ahora) : ''];
+        }
+        if ($ahora < $fin) {
+            return ['clave' => 'enjuego', 'texto' => 'En juego', 'tono' => 'success', 'nota' => 'quedan ' . $lapso($fin - $ahora)];
+        }
+        return ['clave' => 'jugada', 'texto' => 'Jugada', 'tono' => 'light', 'nota' => ''];
+    }
     public function dias(): array
     {
         return [1 => 'Lunes', 2 => 'Martes', 3 => 'Miércoles', 4 => 'Jueves',
@@ -2174,7 +2213,12 @@ class arenaController
         if (!empty($filtros['instalacion'])) {
             $sql .= " AND r.reserva_instalacionid = :i"; $params[':i'] = (int)$filtros['instalacion'];
         }
-        if (!empty($filtros['estado'])) {
+        /* «activas» = todo lo que no está cancelado (2026-12-01: sin «Confirmar»,
+           P, C y U son la misma reserva viva). Un código suelto (enlaces de
+           antes: ?estado=P) sigue filtrando por ese código. */
+        if (($filtros['estado'] ?? '') === 'activas') {
+            $sql .= " AND r.reserva_estado <> 'X'";
+        } elseif (!empty($filtros['estado'])) {
             $sql .= " AND r.reserva_estado = :e";        $params[':e'] = $filtros['estado'];
         }
         if (!empty($filtros['desde'])) {
@@ -4677,10 +4721,12 @@ class arenaController
            le sirva ese paso. Una reserva cuya fecha pasó ya está jugada; si
            se debe algo, lo dice el aviso de saldos. */
 
-        /* Reservas de hoy que siguen sin confirmar. */
-        $sinConfirmar = (int)$this->escalar(
+        /* Reservas de hoy que aún no empiezan (2026-12-01: reemplaza a «sin
+           confirmar», que se quitó). La fecha y la hora, de la aplicación. */
+        $porJugarHoy = (int)$this->escalar(
             "SELECT COUNT(1) FROM dsa_reserva
-              WHERE reserva_fecha = CURDATE() AND reserva_estado = 'P'");
+              WHERE reserva_fecha = :hoy AND reserva_estado <> 'X' AND reserva_horainicio > :ahora",
+            [':hoy' => date('Y-m-d'), ':ahora' => date('H:i:s')]);
 
         /* Instalaciones activas SIN horario: no se pueden reservar y nada
            en la pantalla lo dice. */
@@ -4692,7 +4738,7 @@ class arenaController
                                    AND H.horario_estado = 'A')");
 
         return [
-            'sinConfirmar' => $sinConfirmar,
+            'porJugarHoy'  => $porJugarHoy,
             'sinHorario'   => $sinHorario,
         ];
     }

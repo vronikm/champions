@@ -115,6 +115,15 @@ $catalogo = $insArena->estadosReserva();
 $estados  = array_map(static fn ($e) => $e['nombre'], $catalogo);
 $colores  = array_map(static fn ($e) => $e['tono'],   $catalogo);
 
+/* El filtro «Estado» (2026-12-01): sin «Confirmar», sólo hay reservas
+   activas o canceladas. Un enlace de antes (?estado=P) sigue valiendo y se
+   ve como opción mientras esté elegido. */
+$opcionesEstado = ['' => 'Todas', 'activas' => 'Activas', 'X' => 'Canceladas'];
+if ($filtros['estado'] !== '' && !isset($opcionesEstado[$filtros['estado']]) && isset($estados[$filtros['estado']])) {
+    $opcionesEstado[$filtros['estado']] = $estados[$filtros['estado']];
+}
+$ahora = time();
+
 $puedeCrear  = puede_crear('reservaList');
 $puedeEditar = puede_editar('reservaList');
 
@@ -237,9 +246,8 @@ require_once __DIR__ . "/inc/layout-top.php";
             <div class="ar-filtros__campo">
                 <label class="form-label small mb-1" for="arEstado">Estado</label>
                 <select id="arEstado" name="estado" class="form-select form-select-sm">
-                    <option value="">Todos</option>
-                    <?php foreach ($estados as $k => $v): ?>
-                        <option value="<?php echo $k; ?>" <?php echo $filtros['estado'] === $k ? 'selected' : ''; ?>><?php echo $v; ?></option>
+                    <?php foreach ($opcionesEstado as $k => $v): ?>
+                        <option value="<?php echo $k; ?>" <?php echo $filtros['estado'] === (string)$k ? 'selected' : ''; ?>><?php echo $v; ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -336,9 +344,8 @@ require_once __DIR__ . "/inc/layout-top.php";
             <div class="col-12 col-md-2 mb-2">
                 <label class="mb-1 small" for="arEstadoR">Estado</label>
                 <select id="arEstadoR" name="estado" class="form-select form-select-sm">
-                    <option value="">Todos</option>
-                    <?php foreach ($estados as $k => $v): ?>
-                        <option value="<?php echo $k; ?>" <?php echo $filtros['estado'] === $k ? 'selected' : ''; ?>><?php echo $v; ?></option>
+                    <?php foreach ($opcionesEstado as $k => $v): ?>
+                        <option value="<?php echo $k; ?>" <?php echo $filtros['estado'] === (string)$k ? 'selected' : ''; ?>><?php echo $v; ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -514,9 +521,22 @@ require_once __DIR__ . "/inc/layout-top.php";
                             <?php endif; ?>
                         </td>
                         <td class="ar-tabla__estado">
-                            <span class="badge text-bg-<?php echo $colores[$r['reserva_estado']] ?? 'secondary'; ?>">
-                                <?php echo $estados[$r['reserva_estado']] ?? $r['reserva_estado']; ?>
+                            <?php
+                            /* Por jugar (con cuánto falta, si es hoy) · En juego (cuánto
+                               queda) · Jugada · Cancelada. Ver arenaController::estadoAgenda. */
+                            $ea = $insArena->estadoAgenda($r, $ahora);
+                            ?>
+                            <span class="ar-estado ar-estado--<?php echo $ea['clave']; ?>">
+                                <?php if ($ea['clave'] === 'enjuego'): ?><span class="ar-estado__pulso" aria-hidden="true"></span><?php endif; ?>
+                                <?php echo $ea['texto']; ?>
                             </span>
+                            <?php if ($ea['nota'] !== ''): ?>
+                                <small class="ar-estado__nota"><?php echo htmlspecialchars($ea['nota'], ENT_QUOTES, 'UTF-8'); ?></small>
+                            <?php endif; ?>
+                            <?php if ($ea['clave'] === 'jugada' && $saldo > 0): ?>
+                                <?php /* Se jugó y no se terminó de pagar: lo que hay que perseguir. */ ?>
+                                <small class="ar-estado__nota ar-estado__nota--deuda"><i class="fas fa-triangle-exclamation me-1" aria-hidden="true"></i>sin pagar completo</small>
+                            <?php endif; ?>
                             <?php if ($cancelada): ?>
                                 <?php /* Por qué se canceló, a la vista. Las anteriores a la
                                          migración 087 no lo tienen y se dice así. */ ?>
@@ -592,13 +612,8 @@ require_once __DIR__ . "/inc/layout-top.php";
                                    son botones con sus datos en atributos y un único
                                    formulario oculto al final que se rellena al pulsar. */
                                 ?>
-                                <?php if ($r['reserva_estado'] === 'P'): ?>
-                                    <button type="button" class="btn btn-sm btn-outline-info js-estado"
-                                            data-id="<?php echo (int)$r['reserva_id']; ?>"
-                                            data-estado="C" title="Confirmar">
-                                        <i class="fas fa-check"></i>
-                                    </button>
-                                <?php endif; ?>
+                                <?php /* «Confirmar» se quitó el 2026-12-01: no le servía a nadie
+                                         (una reserva registrada ya está tomada). */ ?>
 
                                 <?php /* Abre el modal que pide el motivo (obligatorio) y, si
                                          tiene abonos, cómo se devuelven (migración 092). */ ?>
@@ -617,7 +632,7 @@ require_once __DIR__ . "/inc/layout-top.php";
                                 <button type="button" class="btn btn-sm btn-outline-success js-estado"
                                         data-id="<?php echo (int)$r['reserva_id']; ?>"
                                         data-codigo="<?php echo htmlspecialchars($r['reserva_codigo'], ENT_QUOTES, 'UTF-8'); ?>"
-                                        data-estado="P" title="Reactivar: vuelve a Pendiente si el horario sigue libre">
+                                        data-estado="P" title="Reactivar: vuelve a estar activa si el horario sigue libre">
                                     <i class="fas fa-undo me-1"></i>Reactivar
                                 </button>
                             <?php endif; ?>
@@ -796,8 +811,7 @@ document.addEventListener('click', function (e) {
        Cancelar NO pasa por aquí: tiene su modal, que pide el motivo. */
     var codigo = b.dataset.codigo ? ' ' + b.dataset.codigo : '';
     var avisos = {
-        C: '¿Confirmar la reserva' + codigo + '?',
-        P: 'La reserva' + codigo + ' volverá a estar activa como Pendiente. ' +
+        P: 'La reserva' + codigo + ' volverá a estar activa. ' +
            'Antes se comprobará que el horario siga libre.'
     };
     f.setAttribute('data-confirmar', avisos[b.dataset.estado] || '¿Cambiar el estado de esta reserva?');
@@ -1150,6 +1164,22 @@ document.addEventListener('click', function (e) {
 .ar-marca-fija { display: inline-flex; align-items: center; gap: .3rem; margin-top: .25rem; white-space: nowrap; }
 
 /* ---- Motivo de la cancelación, en la fila ---- */
+/* ---- Estado (2026-12-01): Por jugar · En juego · Jugada · Cancelada ---- */
+.ar-estado {
+    display: inline-flex; align-items: center; gap: .35rem; padding: .2rem .6rem; border-radius: 2rem;
+    font-size: .78rem; font-weight: 600; line-height: 1.3; white-space: nowrap; border: 1px solid transparent;
+}
+.ar-estado--porjugar  { background: var(--bs-primary-bg-subtle); color: var(--bs-primary-text-emphasis); border-color: var(--bs-primary-border-subtle); }
+.ar-estado--enjuego   { background: var(--bs-success); color: #fff; }
+.ar-estado--jugada    { background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); border-color: var(--bs-border-color); }
+.ar-estado--cancelada { background: var(--bs-secondary-bg-subtle); color: var(--bs-secondary-text-emphasis); text-decoration: line-through; text-decoration-thickness: 1px; }
+.ar-estado__pulso { width: .5rem; height: .5rem; border-radius: 50%; background: #fff; animation: ar-pulso 1.6s ease-in-out infinite; }
+@keyframes ar-pulso { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .ar-estado__pulso { animation: none; } }
+.ar-estado__nota { display: block; margin-top: .2rem; font-size: .75rem; color: var(--bs-secondary-color); white-space: nowrap; }
+.ar-estado__nota--deuda { color: var(--bs-danger-text-emphasis); font-weight: 600; }
+/* La fila que se está jugando, marcada en el borde izquierdo. */
+.ar-tabla tbody tr:has(.ar-estado--enjuego) > td:first-child { box-shadow: inset 3px 0 0 var(--bs-success); }
 .ar-motivo-x {
     display: block; max-width: 15rem; margin-top: .3rem;
     font-size: .8rem; line-height: 1.3; color: var(--bs-secondary-color);
@@ -1251,6 +1281,10 @@ document.addEventListener('click', function (e) {
     td.ar-tabla__acciones { grid-row: 6; }
     .ar-tabla__codigo .ar-marca-fija { margin-top: 0; }
     .ar-tabla__estado  { grid-column: 5 / 7; grid-row: 1; justify-self: end; text-align: right !important; }
+    .ar-tabla__estado .ar-estado__nota { text-align: right; }
+    /* Ficha: la que se está jugando, con su borde verde; las jugadas, más tenues. */
+    .ar-tabla > tbody > tr:has(.ar-estado--enjuego) { border-color: var(--bs-success) !important; box-shadow: inset 3px 0 0 var(--bs-success); }
+    .ar-tabla > tbody > tr:has(.ar-estado--enjuego) > td:first-child { box-shadow: none; }
     /* Cancelada: el estado baja a su propia línea para que el motivo se lea entero. */
     .ar-tabla__cancelada .ar-tabla__estado {
         grid-column: 1 / -1; grid-row: 3; justify-self: stretch; text-align: left !important;

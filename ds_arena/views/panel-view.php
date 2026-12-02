@@ -89,13 +89,8 @@ require_once __DIR__ . "/inc/layout-top.php";
   ==================================================================*/
 $avisos = [];
 
-if ($atencion['sinConfirmar'] > 0) {
-    $avisos[] = ['n' => $atencion['sinConfirmar'], 'color' => 'warning',
-                 'icono' => 'fa-clock',
-                 'texto' => 'reservas de hoy sin confirmar',
-                 'accion' => 'Confirmar',
-                 'url' => $reservas(['estado' => 'P', 'dia' => $hoyIso])];
-}
+/* 2026-12-01: fuera «reservas de hoy sin confirmar». Confirmar se quitó de
+   Reservas (no le servía a nadie): una reserva registrada ya está tomada. */
 if ($atencion['sinHorario'] > 0) {
     $avisos[] = ['n' => $atencion['sinHorario'], 'color' => 'info',
                  'icono' => 'fa-calendar-day',
@@ -198,9 +193,9 @@ $tonoOcup = $pc >= 75 ? 'success' : ($pc >= 30 ? 'info' : 'warning');
   ==================================================================*/
 $metricas = [
     ['valor' => $pulso['hoy'], 'etiqueta' => 'Reservas hoy',
-     'detalle' => $atencion['sinConfirmar'] > 0
-                  ? $atencion['sinConfirmar'] . ' sin confirmar' : 'todas confirmadas',
-     'clase' => $atencion['sinConfirmar'] > 0 ? 'text-bg-warning' : 'text-bg-success',
+     'detalle' => $atencion['porJugarHoy'] > 0
+                  ? $atencion['porJugarHoy'] . ' por jugar' : ($pulso['hoy'] > 0 ? 'todas jugadas o en juego' : 'sin reservas'),
+     'clase' => $atencion['porJugarHoy'] > 0 ? 'text-bg-primary' : 'text-bg-secondary',
      'icono' => 'fa-calendar-check', 'url' => $reservas(['dia' => $hoyIso]), 'pie' => 'Ver reservas'],
 
     ['valor' => $pulso['semana'], 'etiqueta' => 'Próximos 7 días',
@@ -301,9 +296,13 @@ if ($verDinero) {
                             </div>
                         </div>
                         <div class="flex-shrink-0 text-end">
-                            <span class="badge text-bg-<?php echo $tonos[$r['reserva_estado']] ?? 'secondary'; ?>">
-                                <?php echo $h($estados[$r['reserva_estado']] ?? $r['reserva_estado']); ?>
+                            <?php /* Por jugar / En juego / Jugada (estadoAgenda), no Pendiente/Confirmada. */
+                                  $ea = $insArena->estadoAgenda($r); ?>
+                            <span class="badge text-bg-<?php echo $ea['tono']; ?><?php echo $ea['tono'] === 'light' ? ' border' : ''; ?>"
+                                  <?php echo $ea['nota'] !== '' ? 'title="' . $h($ea['nota']) . '"' : ''; ?>>
+                                <?php echo $h($ea['texto']); ?>
                             </span>
+                            <?php if ($ea['nota'] !== ''): ?><div class="small text-body-secondary"><?php echo $h($ea['nota']); ?></div><?php endif; ?>
                             <?php if ($verDinero && (float)$r['reserva_saldo'] > 0): ?>
                                 <div class="small text-danger fw-semibold">
                                     $<?php echo number_format((float)$r['reserva_saldo'], 2); ?>

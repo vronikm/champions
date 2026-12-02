@@ -90,11 +90,11 @@ require_once __DIR__ . "/inc/layout-top.php";
                     <?php endif; ?>
                 </span>
             <?php endif; ?>
-            <span class="d-block small">Si se canceló por error, puede reactivarla: volverá a Pendiente si nadie ocupó ese horario.</span>
+            <span class="d-block small">Si se canceló por error, puede reactivarla: volverá a estar activa si nadie ocupó ese horario.</span>
         </div>
         <?php if (puede_editar('reservaList')): ?>
             <form class="FormularioAjax" method="POST" action="<?php echo APP_URL; ?>ajax/arenaAjax.php"
-                  data-confirmar="La reserva <?php echo htmlspecialchars($reserva['reserva_codigo'], ENT_QUOTES, 'UTF-8'); ?> volverá a estar activa como Pendiente. Antes se comprobará que el horario siga libre.">
+                  data-confirmar="La reserva <?php echo htmlspecialchars($reserva['reserva_codigo'], ENT_QUOTES, 'UTF-8'); ?> volverá a estar activa. Antes se comprobará que el horario siga libre.">
                 <input type="hidden" name="modulo_arena"   value="cambiarEstadoReserva">
                 <input type="hidden" name="reserva_id"     value="<?php echo (int)$reserva['reserva_id']; ?>">
                 <input type="hidden" name="reserva_estado" value="P">
@@ -109,8 +109,10 @@ require_once __DIR__ . "/inc/layout-top.php";
         <div class="card h-100">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <h3 class="card-title mb-0"><?php echo htmlspecialchars($reserva['reserva_codigo'], ENT_QUOTES, 'UTF-8'); ?></h3>
-                <span class="badge text-bg-<?php echo $colores[$reserva['reserva_estado']] ?? 'secondary'; ?>">
-                    <?php echo $estados[$reserva['reserva_estado']] ?? $reserva['reserva_estado']; ?>
+                <?php /* Por jugar / En juego / Jugada / Cancelada (estadoAgenda, 2026-12-01). */
+                      $ea = $insArena->estadoAgenda($reserva); ?>
+                <span class="badge text-bg-<?php echo $ea['tono']; ?><?php echo $ea['tono'] === 'light' ? ' border' : ''; ?>">
+                    <?php echo $ea['texto']; ?><?php echo $ea['nota'] !== '' ? ' · ' . htmlspecialchars($ea['nota'], ENT_QUOTES, 'UTF-8') : ''; ?>
                 </span>
             </div>
 

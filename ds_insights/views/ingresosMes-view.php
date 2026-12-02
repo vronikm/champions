@@ -12,7 +12,9 @@
 |
 | Qué se cuenta y por qué: insightsController::ingresosDelMes(). El bloque
 | de un egreso lo elige quien lo registra en Fútbol › Balance › Egresos
-| (migración 094); sin bloque sale en «Egresos generales».
+| (migración 094); sin bloque sale en «Egresos generales». Los honorarios
+| del personal (Fútbol › Empleados › Nómina › Honorarios) salen en su
+| bloque, por la fecha en que se pagaron (2026-12-01).
 |
 |
 | PENSADA PRIMERO PARA EL TELÉFONO
@@ -69,7 +71,7 @@ $TONO = ['EFE' => 'success', 'BLO' => 'primary', 'BPI' => 'warning', 'TRA' => 'i
 $tono = static fn(string $k): string => $TONO[$k] ?? 'secondary';
 
 $ICONO = ['RPC' => 'fa-trophy', 'RIN' => 'fa-user-plus', 'RKE' => 'fa-socks',
-          'RNU' => 'fa-shirt', 'ROT' => 'fa-receipt', 'RPE' => 'fa-calendar-check', 'EGR' => 'fa-file-invoice-dollar'];
+          'RNU' => 'fa-shirt', 'ROT' => 'fa-receipt', 'RPE' => 'fa-calendar-check', 'HON' => 'fa-user-tie', 'EGR' => 'fa-file-invoice-dollar'];
 
 $tituloVista = 'Ingresos del mes';
 $vistaActual = 'reporteList';
@@ -357,13 +359,14 @@ require_once __DIR__ . "/inc/layout-top.php";
     $grupos = $b['grupos'] ?? [];
     $ngr = count($grupos);
     $segmentos = $ngr > 0 ? $grupos : [['nombre' => null, 'filas' => $b['filas'], 'formas' => [], 'total' => 0]]; ?>
-    <details class="ds-im-bloque<?php echo $esEgr ? ' ds-im-bloque--egr' : ''; ?>" id="im-<?php echo $h($b['clave']); ?>" open>
+    <details class="ds-im-bloque<?php echo $esEgr || $b['rubro'] === 'HON' ? ' ds-im-bloque--egr' : ''; ?>" id="im-<?php echo $h($b['clave']); ?>" open>
         <summary>
             <span class="ds-im-bloque__icono" aria-hidden="true"><i class="fas <?php echo $ICONO[$b['rubro']] ?? 'fa-receipt'; ?>"></i></span>
             <h3 class="ds-im-bloque__titulo">
                 <?php echo $h($b['titulo']); ?>
                 <?php if ($b['lugar'] !== null): ?><span class="ds-im-bloque__lugar"><i class="fas fa-location-dot me-1" aria-hidden="true"></i><?php echo $h($b['lugar']); ?></span><?php endif; ?>
                 <?php if ($esEgr): ?><span class="ds-im-bloque__lugar">Egresos sin bloque asignado en Fútbol › Balance › Egresos</span><?php endif; ?>
+                <?php if ($b['rubro'] === 'HON'): ?><span class="ds-im-bloque__lugar">Pagos de Fútbol › Empleados › Nómina › Honorarios, por fecha de pago</span><?php endif; ?>
             </h3>
             <span class="ds-im-bloque__total">
                 <strong class="<?php echo $b['neto'] < 0 ? 'ds-im-neto-neg' : ''; ?>"><?php echo $dinero($b['neto']); ?><i class="fas fa-chevron-down ds-im-bloque__chevron small" aria-hidden="true"></i></strong>
@@ -628,7 +631,7 @@ require_once __DIR__ . "/inc/layout-top.php";
     <div class="card-footer small text-body-secondary">
         <i class="fas fa-circle-info me-1" aria-hidden="true"></i>
         Cada cobro cuenta en el mes de su <strong>fecha de pago</strong> y en la sede donde se cobró; los abonos, en su
-        propia fecha. Los egresos son los de Fútbol › Balance › Egresos de ese mes, en el bloque que se les asignó.
+        propia fecha. Los egresos son los de Fútbol › Balance › Egresos de ese mes, en el bloque que se les asignó, y los honorarios pagados al personal ese mes (Nómina › Honorarios, por fecha de pago).
         Las pensiones se separan por lugar de entrenamiento cuando la sede tiene más de uno.
     </div>
 </div>

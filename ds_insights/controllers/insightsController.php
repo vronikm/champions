@@ -3003,7 +3003,9 @@ class insightsController
      * Egresos: balance_egreso activos del mes (egreso_fechapago), en el
      * bloque que eligió quien los registró (egreso_rubroid y, para
      * pensiones, egreso_lugarid; migración 094). Sin bloque van a «Egresos
-     * generales». Cada bloque da ingresos, egresos y neto.
+     * generales». Los honorarios del personal (empleado_ingreso, por fecha
+     * de pago) van en su bloque «Honorarios del personal» (2026-12-01).
+     * Cada bloque da ingresos, egresos y neto.
      *
      * @param array $p    periodo de mesIngresos()
      * @param int   $sede 0 = todas las del usuario
@@ -3012,7 +3014,7 @@ class insightsController
     {
         $vacio = ['bloques' => [], 'columnas' => [], 'totales' => [], 'egresosTotales' => [],
                   'total' => 0.0, 'egresosTotal' => 0.0, 'neto' => 0.0,
-                  'cobros' => 0, 'alumnos' => 0, 'nEgresos' => 0];
+                  'cobros' => 0, 'alumnos' => 0, 'nEgresos' => 0, 'nHonorarios' => 0];
         if (!insights_ve('basketball')) { return $vacio; }
 
         $params = [':d1' => $p['desde'], ':h1' => $p['hasta'], ':d2' => $p['desde'], ':h2' => $p['hasta']];
@@ -3099,7 +3101,42 @@ class insightsController
               ORDER BY e.egreso_fechapago, e.egreso_id",
             $pe);
 
-        if (!$filas && !$egresos) { return $vacio; }
+        /*
+        | LOS HONORARIOS DEL PERSONAL (2026-12-01)
+        |
+        | Se registran en Fútbol › Empleados › Nómina › Honorarios
+        | (empleado_ingreso), no en Balance › Egresos, y el reporte no los
+        | restaba. Cuentan por la FECHA EN QUE SE PAGÓ (ingreso_fechapago),
+        | como los cobros y los demás egresos: el dinero que salió ese mes.
+        | Un anticipo pagado hoy por meses futuros cuenta hoy. Los eliminados
+        | (ingreso_estado 'E') no. Van en su propio bloque, «Honorarios del
+        | personal», de la sede del empleado.
+        |
+        | El nombre de cada persona sólo sale para quien ve la Nómina
+        | (empleadoList): para el resto, «Personal» y la cifra (LOPDP,
+        | minimización: el reporte es de dinero, no de sueldos de personas).
+        */
+        $ph = [':d4' => $p['desde'], ':h4' => $p['hasta']];
+        $filtroHon = $this->sede('em.empleado_sedeid');
+        if ($sede > 0) {
+            $filtroHon .= ' AND em.empleado_sedeid = :s4';
+            $ph[':s4'] = $sede;
+        }
+        $honorarios = $this->filas(
+            "SELECT h.ingreso_id id, em.empleado_sedeid sede_id, s.sede_nombre sede, h.ingreso_fechapago fecha,
+                    em.empleado_nombre empleado, h.ingreso_concepto concepto_txt, h.ingreso_periodo periodo,
+                    h.ingreso_aniomes aniomes, h.ingreso_valor valor, h.ingreso_formapagoid forma,
+                    h.ingreso_tipoingresoid tipo
+               FROM empleado_ingreso h
+               JOIN sujeto_empleado em ON em.empleado_id = h.ingreso_empleadoid
+               LEFT JOIN general_sede s ON s.sede_id = em.empleado_sedeid
+              WHERE h.ingreso_estado <> 'E' AND h.ingreso_valor > 0
+                AND h.ingreso_fechapago BETWEEN :d4 AND :h4" . $filtroHon . "
+              ORDER BY h.ingreso_fechapago, em.empleado_nombre, h.ingreso_id",
+            $ph);
+        $verNombres = puede('ver', 'empleadoList', 'basketball');
+
+        if (!$filas && !$egresos && !$honorarios) { return $vacio; }
 
         /* Nombres del catálogo: ni el rubro, ni la forma, ni el concepto se escriben aquí. */
         $catalogo = [];
@@ -3107,7 +3144,7 @@ class insightsController
             "SELECT c.catalogo_valor v, c.catalogo_descripcion d
                FROM general_tabla_catalogo c
                JOIN general_tabla t ON t.tabla_id = c.catalogo_tablaid
-              WHERE t.tabla_nombre IN ('rubros', 'forma_pago', 'forma_entregaingreso', 'balance_egreso')") as $c) {
+              WHERE t.tabla_nombre IN ('rubros', 'forma_pago', 'forma_entregaingreso', 'balance_egreso', 'tipo_ingreso')") as $c) {
             $catalogo[$c['v']] = $c['d'];
         }
         $columna = static fn(string $forma): string => self::COLUMNA_DE_FORMA[$forma] ?? $forma;
@@ -3220,6 +3257,32 @@ class insightsController
             $bloques[$clave]['egresosTotal'] += $valor;
         }
 
+        /* Los honorarios, en su bloque: el mes al que corresponden va en la
+           descripción («Honorarios de noviembre 2026»), para que un anticipo
+           se lea como tal. */
+        $MESES = [1 => 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+        foreach ($honorarios as $e) {
+            $valor = round((float) $e['valor'], 2);
+            $col   = $columna((string) $e['forma']);
+            $egresosTotales[$col] = ($egresosTotales[$col] ?? 0) + $valor;
+            $am = (int) ($e['aniomes'] ?? 0);
+            $mesDe = $am > 0 ? 'de ' . $MESES[$am % 100] . ' ' . intdiv($am, 100) : trim((string) $e['periodo']);
+            $bloques['HON'] ??= $nuevo('HON', 'HON', 'Honorarios del personal', null);
+            $bloques['HON']['egresos'][] = [
+                'id'          => (int) $e['id'],
+                'sede'        => (string) ($e['sede'] ?? ''),
+                'fecha'       => (string) $e['fecha'],
+                'detalle'     => $verNombres ? trim((string) $e['empleado']) : 'Personal',
+                'descripcion' => trim('Honorarios ' . $mesDe . ($verNombres && trim((string) $e['concepto_txt']) !== '' ? ' · ' . trim((string) $e['concepto_txt']) : '')),
+                'concepto'    => $catalogo[$e['tipo']] ?? (string) $e['tipo'],
+                'forma'       => $catalogo[$e['forma']] ?? (string) $e['forma'],
+                'col'         => $col,
+                'valor'       => $valor,
+            ];
+            $bloques['HON']['egresosFormas'][$col] = ($bloques['HON']['egresosFormas'][$col] ?? 0) + $valor;
+            $bloques['HON']['egresosTotal'] += $valor;
+        }
+
         foreach ($bloques as &$b) {
             $b['total']        = round($b['total'], 2);
             $b['egresosTotal'] = round($b['egresosTotal'], 2);
@@ -3233,8 +3296,8 @@ class insightsController
         unset($b);
 
         /* Orden: rubros como en el reporte de la escuela; pensiones por sede y
-           lugar; los egresos sin bloque, al final. */
-        $orden = array_flip(self::RUBROS_INGRESOS_MES) + ['EGR' => 99];
+           lugar; los honorarios y los egresos sin bloque, al final. */
+        $orden = array_flip(self::RUBROS_INGRESOS_MES) + ['HON' => 98, 'EGR' => 99];
         uasort($bloques, static function (array $a, array $b) use ($orden): int {
             return [$orden[$a['rubro']] ?? 50, $a['titulo'], $a['lugar'] ?? '']
                <=> [$orden[$b['rubro']] ?? 50, $b['titulo'], $b['lugar'] ?? ''];
@@ -3263,7 +3326,8 @@ class insightsController
             'neto'           => round($total - $egresosTotal, 2),
             'cobros'         => count($filas),
             'alumnos'        => count($alumnos),
-            'nEgresos'       => count($egresos),
+            'nEgresos'       => count($egresos) + count($honorarios),
+            'nHonorarios'    => count($honorarios),
         ];
     }
 

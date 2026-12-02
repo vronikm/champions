@@ -51,7 +51,8 @@ $secciones = [];
 foreach ($r['bloques'] as $b) {
     $titulo = $b['rubro'] === 'EGR'
         ? 'EGRESOS GENERALES'
-        : 'REPORTE DE PAGO DE ' . mb_strtoupper($b['titulo'] . ($b['lugar'] !== null ? ' · ' . $b['lugar'] : ''), 'UTF-8');
+        : ($b['rubro'] === 'HON' ? 'HONORARIOS DEL PERSONAL (POR FECHA DE PAGO)'
+        : 'REPORTE DE PAGO DE ' . mb_strtoupper($b['titulo'] . ($b['lugar'] !== null ? ' · ' . $b['lugar'] : ''), 'UTF-8'));
 
     $fila = static fn(array $f): array => [
         'texto' => [$f['sede'], $f['ident'], $f['alumno'], $dia($f['fecha']), $dia($f['registro']),
@@ -392,7 +393,7 @@ if ($formato === 'xlsx') {
     $x->alto($f, 26);
     $x->combinar($f, 0, $f, $ULT, ['i' => true, 'tam' => 8, 'color' => '7F7F7F', 'ajustar' => true, 'v' => 'top', 'h' => 'left']);
     $x->celda($f, 0, 'Cada cobro cuenta en el mes de su fecha de pago y en la sede donde se cobró; los abonos, en su propia fecha. '
-        . 'Los egresos son los de Fútbol › Balance › Egresos del mes, en el bloque que se les asignó. '
+        . 'Los egresos son los de Fútbol › Balance › Egresos del mes, en el bloque que se les asignó, y los honorarios pagados al personal ese mes (Nómina › Honorarios, por fecha de pago). '
         . 'Cada importe va en la columna de su forma de pago.', ['i' => true, 'tam' => 8, 'color' => '7F7F7F', 'ajustar' => true, 'v' => 'top', 'h' => 'left']);
 
     $bin = $x->binario();
@@ -750,7 +751,7 @@ $pdf->SetFont('Helvetica', 'I', 7);
 $pdf->SetTextColor(100, 100, 100);
 $pdf->MultiCell($UTIL, 3.6, $pdf->t(
     'Cada cobro cuenta en el mes de su fecha de pago y en la sede donde se cobró; los abonos, en su propia fecha. '
-  . 'Los egresos son los de Fútbol › Balance › Egresos del mes, en el bloque que se les asignó. '
+  . 'Los egresos son los de Fútbol › Balance › Egresos del mes, en el bloque que se les asignó, y los honorarios pagados al personal ese mes (Nómina › Honorarios, por fecha de pago). '
   . 'Cada importe va en la columna de su forma de pago.'));
 $pdf->SetTextColor(0, 0, 0);
 

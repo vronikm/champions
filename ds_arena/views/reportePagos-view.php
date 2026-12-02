@@ -15,9 +15,14 @@
 |   4. Por forma de pago y por horario (las franjas de Arena › Horarios).
 |   5. El detalle de cada cobro, con su recibo.
 |
-| Acceso: permiso «ver» sobre reportePagos (Core › Permisos). Imprimir y
-| descargar el CSV piden además «exportar»: es la acción por la que la
-| información sale del sistema (ds_core/database/045).
+| Acceso: permiso «ver» sobre reportePagos (Core › Permisos). El PDF y el
+| Excel piden además «exportar»: es la acción por la que la información sale
+| del sistema (ds_core/database/045). Reemplazan a «Imprimir» y «CSV»
+| (2026-12-01); los arma inc/exportar-reportePagos.php con las mismas cifras.
+|
+| En el teléfono (2026-12-01): accesos a cada sección arriba, los horarios
+| sin ingresos plegados, y el detalle en fichas con búsqueda y filtros (el
+| nombre del cliente ya no se aplasta: las notas del valor van al pie).
 */
 
 use arena\controllers\arenaController;
@@ -34,42 +39,8 @@ $movs  = $datos['movimientos'];
 
 $puedeExportar = puede_exportar('reportePagos');
 $unDia         = $f['desde'] === $f['hasta'];
-
-/*----------  CSV: antes de pintar nada  ----------*/
-if (isset($_GET['csv'])) {
-    if (!$puedeExportar) {
-        http_response_code(403);
-        exit('Su rol no puede exportar este reporte.');
-    }
-    $nombre = 'pagos_' . $f['desde'] . ($unDia ? '' : '_' . $f['hasta']) . '.csv';
-    header('Content-Type: text/csv; charset=UTF-8');
-    header('Content-Disposition: attachment; filename="' . $nombre . '"');
-    header('Cache-Control: private, no-store');
-    $out = fopen('php://output', 'w');
-    fwrite($out, "\xEF\xBB\xBF");                       /* BOM: Excel lee bien las tildes */
-    /* Una celda que empieza por = + - @ la ejecuta Excel como fórmula. */
-    $celda = static fn ($v) => is_string($v) && preg_match('/^[=+\-@\t\r]/', $v) ? "'" . $v : $v;
-    $num   = static fn ($v) => $v === null ? '' : number_format((float)$v, 2, ',', '');
-    fputcsv($out, ['Fecha', 'Hora', 'Tipo', 'Recibo', 'Reserva', 'Cliente', 'Detalle', 'Forma', 'Referencia',
-                   'Valor', 'Ingreso', 'Entra a caja', 'Recibido', 'Vuelto', 'Vuelto al monedero', 'Cajero'], ';');
-    foreach ($movs as $m) {
-        fputcsv($out, array_map($celda, [
-            /* La fecha es la de su jornada; un cobro de madrugada lo dice en la hora. */
-            date('d/m/Y', strtotime($m['dia'] ?? date('Y-m-d', $m['ts']))),
-            date('H:i', $m['ts']) . (isset($m['dia']) && $m['dia'] !== date('Y-m-d', $m['ts']) ? ' (madrugada del ' . date('d/m', $m['ts']) . ')' : ''),
-            ['pago' => 'Cobro', 'deposito' => 'Depósito al monedero', 'devolucion' => 'Devolución del monedero',
-             'devreserva' => 'Devolución de reserva'][$m['tipo']],
-            $m['recibo'], $m['reserva'], $m['cliente'], $m['detalle'], $m['forma'], $m['referencia'],
-            $num($m['valor']),
-            /* Ingreso: el cobro (también con monedero), menos una devolución de reserva; el monedero no. */
-            $num(['pago' => $m['valor'], 'devreserva' => -$m['valor']][$m['tipo']] ?? 0),
-            $num($m['entra']), $num($m['recibido']),
-            $m['vuelto'] > 0 ? $num($m['vuelto']) : '', $m['vueltoAMonedero'] ? 'Sí' : '', $m['cajero'],
-        ]), ';');
-    }
-    fclose($out);
-    exit();
-}
+/* ?exportar=pdf|xlsx; se atiende más abajo, con los datos ya preparados. */
+$formato       = in_array($_GET['exportar'] ?? '', ['pdf', 'xlsx'], true) ? $_GET['exportar'] : '';
 
 $cajeros = $insArena->cajerosPagos();
 $sedes   = $insArena->sedesConInstalaciones((int)$f['sede']);
@@ -120,6 +91,23 @@ $sedeNombre = '';
 foreach ($sedes as $s) { if ((int)$s['sede_id'] === $f['sede']) { $sedeNombre = $s['sede_nombre']; } }
 
 $sinDatos = !$movs;
+
+/*----------  PDF y Excel: antes de pintar nada  ----------*/
+if ($formato !== '') {
+    if (!$puedeExportar) {
+        http_response_code(403);
+        exit('Su rol no puede exportar este reporte.');
+    }
+    if ($sinDatos) {
+        header('Location: ' . $url([]));
+        exit();
+    }
+    require __DIR__ . '/inc/exportar-reportePagos.php';   /* termina con exit() */
+}
+
+$nHorasSin = count(array_filter($horas, static fn ($v) => $v['n'] === 0));
+$nSalidas  = count(array_filter($movs, static fn ($m) => in_array($m['tipo'], ['devolucion', 'devreserva'], true)));
+$nAhorro   = count(array_filter($movs, static fn ($m) => in_array($m['tipo'], ['deposito', 'devolucion'], true)));
 
 require_once __DIR__ . "/inc/layout-top.php";
 ?>
@@ -183,16 +171,30 @@ require_once __DIR__ . "/inc/layout-top.php";
             <?php if ($r['nMovimientos']): ?>· <?php echo $r['nMovimientos']; ?> movimiento<?php echo $r['nMovimientos'] === 1 ? '' : 's'; ?> de monedero<?php endif; ?>
             <?php if ($cajeroNombre !== ''): ?>· cajero <strong><?php echo $e($cajeroNombre); ?></strong><?php endif; ?>
             <?php if ($sedeNombre !== ''): ?>· sede <strong><?php echo $e($sedeNombre); ?></strong><?php endif; ?>
-            <span class="d-none d-print-inline">· impreso el <?php echo date('d/m/Y H:i'); ?></span>
         </p>
     </div>
     <?php if ($puedeExportar && !$sinDatos): ?>
+        <?php /* El PDF se abre en otra pestaña (verlo, imprimirlo o compartirlo
+                 desde el teléfono); el Excel se descarga. */ ?>
         <div class="ar-rp__exportar d-print-none">
-            <button type="button" class="btn btn-outline-secondary" onclick="window.print()"><i class="fas fa-print me-1" aria-hidden="true"></i>Imprimir</button>
-            <a class="btn btn-outline-success" href="<?php echo $e($url(['csv' => 1])); ?>"><i class="fas fa-file-csv me-1" aria-hidden="true"></i>CSV</a>
+            <a class="btn btn-outline-danger" href="<?php echo $e($url(['exportar' => 'pdf'])); ?>" target="_blank" rel="noopener"
+               title="El reporte en PDF (A4), listo para imprimir o compartir"><i class="fas fa-file-pdf me-1" aria-hidden="true"></i>PDF</a>
+            <a class="btn btn-outline-success" href="<?php echo $e($url(['exportar' => 'xlsx'])); ?>"
+               title="El reporte en Excel, con el detalle de cada movimiento para filtrar y sumar"><i class="fas fa-file-excel me-1" aria-hidden="true"></i>Excel</a>
         </div>
     <?php endif; ?>
 </div>
+
+<?php if (!$sinDatos): ?>
+    <?php /* Teléfono: el reporte es largo; un toque lleva a cada parte. */ ?>
+    <nav class="ar-rp__nav d-lg-none" aria-label="Secciones del reporte">
+        <a href="#rpCuadre"><i class="fas fa-scale-balanced" aria-hidden="true"></i>Caja</a>
+        <a href="#rpFormas"><i class="fas fa-layer-group" aria-hidden="true"></i>Formas</a>
+        <?php if ($horas): ?><a href="#rpHorarios"><i class="far fa-clock" aria-hidden="true"></i>Horarios</a><?php endif; ?>
+        <?php if (count($datos['dias']) > 1): ?><a href="#rpDias"><i class="far fa-calendar" aria-hidden="true"></i>Días</a><?php endif; ?>
+        <a href="#rpDetalle"><i class="fas fa-list" aria-hidden="true"></i>Detalle <span class="badge rounded-pill text-bg-secondary"><?php echo count($movs); ?></span></a>
+    </nav>
+<?php endif; ?>
 
 <?php if ($f['recortado']): ?>
     <div class="alert alert-warning py-2 small d-print-none" role="status">
@@ -240,7 +242,7 @@ require_once __DIR__ . "/inc/layout-top.php";
 <div class="row g-3">
     <?php /* ===================== Cuadre de caja ===================== */ ?>
     <div class="col-lg-5">
-        <div class="card h-100 ar-rp__cuadre" id="cuadre"
+        <div class="card h-100 ar-rp__cuadre ar-rp__ancla" id="rpCuadre"
              data-esperado="<?php echo number_format($r['efectivoNeto'], 2, '.', ''); ?>">
             <div class="card-header">
                 <h3 class="card-title mb-0"><i class="fas fa-scale-balanced me-2" aria-hidden="true"></i>Cuadre de caja · efectivo</h3>
@@ -297,7 +299,7 @@ require_once __DIR__ . "/inc/layout-top.php";
 
     <?php /* ===================== Ingresos por forma de pago ===================== */ ?>
     <div class="col-lg-7">
-        <div class="card h-100">
+        <div class="card h-100 ar-rp__ancla" id="rpFormas">
             <div class="card-header">
                 <h3 class="card-title mb-0"><i class="fas fa-layer-group me-2" aria-hidden="true"></i>Ingresos por forma de pago</h3>
             </div>
@@ -337,7 +339,7 @@ require_once __DIR__ . "/inc/layout-top.php";
     <?php /* ===================== Por horario ===================== */ ?>
     <?php if ($horas): ?>
     <div class="col-lg-<?php echo count($datos['dias']) > 1 ? '7' : '12'; ?>">
-        <div class="card h-100">
+        <div class="card h-100 ar-rp__ancla<?php echo $nHorasSin ? ' ar-rp--sin-plegado' : ''; ?>" id="rpHorarios">
             <div class="card-header d-flex flex-wrap align-items-baseline gap-2">
                 <h3 class="card-title mb-0"><i class="far fa-clock me-2" aria-hidden="true"></i>Ingresos por horario</h3>
                 <?php if ($picoHora !== null): ?>
@@ -375,6 +377,12 @@ require_once __DIR__ . "/inc/layout-top.php";
                         <span class="ar-rp__hora-val"><strong><?php echo $din($totalHorarios); ?></strong></span>
                     </li>
                 </ol>
+                <?php if ($nHorasSin): ?>
+                    <?php /* Teléfono: los horarios sin ingresos van plegados (siguen siendo un dato: la cancha estuvo parada). */ ?>
+                    <button type="button" class="btn btn-sm btn-link ar-rp__ver-vacias d-sm-none px-0" aria-expanded="false" aria-controls="rpHorarios">
+                        <i class="fas fa-chevron-down me-1" aria-hidden="true"></i>Ver <?php echo $nHorasSin; ?> horario<?php echo $nHorasSin === 1 ? '' : 's'; ?> sin ingresos
+                    </button>
+                <?php endif; ?>
                 <p class="small text-body-secondary mb-0 mt-2">
                     Lo que pagaron las reservas según el horario (Arena › Horarios) en que se juegan, no la hora en que se cobró<?php echo $unDia ? '' : ', sumando todos los días del periodo'; ?>.
                     Incluye lo pagado con monedero.
@@ -389,7 +397,7 @@ require_once __DIR__ . "/inc/layout-top.php";
     <?php /* ===================== Por día (periodos de varios días) ===================== */ ?>
     <?php if (count($datos['dias']) > 1): ?>
     <div class="col-lg-5">
-        <div class="card h-100">
+        <div class="card h-100 ar-rp__ancla" id="rpDias">
             <div class="card-header">
                 <h3 class="card-title mb-0"><i class="far fa-calendar me-2" aria-hidden="true"></i>Ingresos por día</h3>
             </div>
@@ -411,10 +419,25 @@ require_once __DIR__ . "/inc/layout-top.php";
 
     <?php /* ===================== Detalle ===================== */ ?>
     <div class="col-12">
-        <div class="card">
+        <div class="card ar-rp__ancla" id="rpDetalle">
             <div class="card-header d-flex flex-wrap align-items-center gap-2">
                 <h3 class="card-title mb-0"><i class="fas fa-list me-2" aria-hidden="true"></i>Detalle</h3>
-                <small class="text-body-secondary ms-auto"><?php echo count($movs); ?> movimiento<?php echo count($movs) === 1 ? '' : 's'; ?>, en orden de hora</small>
+                <small class="text-body-secondary ms-auto" id="rpCuenta" aria-live="polite"><?php echo count($movs); ?> movimiento<?php echo count($movs) === 1 ? '' : 's'; ?>, en orden de hora</small>
+            </div>
+            <?php /* Buscar y filtrar en pantalla, sin recargar: no cambia las cifras de arriba ni lo que se exporta. */ ?>
+            <div class="ar-rp__buscar d-print-none">
+                <div class="input-group input-group-sm">
+                    <span class="input-group-text"><i class="fas fa-magnifying-glass" aria-hidden="true"></i></span>
+                    <input type="search" class="form-control" id="rpBuscar" placeholder="Buscar cliente, reserva, recibo…" title="Busca por cliente, reserva, recibo, referencia, forma de pago o cajero" aria-label="Buscar en el detalle" autocomplete="off">
+                </div>
+                <div class="ar-rp__chips" role="group" aria-label="Filtrar el detalle">
+                    <button type="button" class="btn btn-sm btn-primary" data-filtro="" aria-pressed="true">Todos</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-filtro="cobro" aria-pressed="false">Cobros</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-filtro="efectivo" aria-pressed="false">Efectivo</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" data-filtro="banco" aria-pressed="false">Bancos</button>
+                    <?php if ($nAhorro): ?><button type="button" class="btn btn-sm btn-outline-secondary" data-filtro="ahorro" aria-pressed="false">Monedero</button><?php endif; ?>
+                    <?php if ($nSalidas): ?><button type="button" class="btn btn-sm btn-outline-secondary" data-filtro="salida" aria-pressed="false">Devoluciones</button><?php endif; ?>
+                </div>
             </div>
             <div class="card-body p-0">
                 <?php /* Tabla en escritorio; una ficha por cobro por debajo de 992 px. */ ?>
@@ -430,8 +453,17 @@ require_once __DIR__ . "/inc/layout-top.php";
                     </thead>
                     <tbody>
                     <?php foreach ($movs as $m):
-                        $clase = in_array($m['tipo'], ['devolucion', 'devreserva'], true) ? 'ar-rp__mov--salida' : ($m['esMonedero'] ? 'ar-rp__mov--monedero' : ''); ?>
-                        <tr class="<?php echo $clase; ?>">
+                        $salida = in_array($m['tipo'], ['devolucion', 'devreserva'], true);
+                        $clase = $salida ? 'ar-rp__mov--salida' : ($m['esMonedero'] ? 'ar-rp__mov--monedero' : '');
+                        /* Etiquetas para los filtros: qué es y por dónde entró el dinero. */
+                        $etiquetas = [];
+                        if ($m['tipo'] === 'pago') { $etiquetas[] = 'cobro'; }
+                        if (in_array($m['tipo'], ['deposito', 'devolucion'], true)) { $etiquetas[] = 'ahorro'; }
+                        if ($salida) { $etiquetas[] = 'salida'; }
+                        if ($m['codigoForma'] === 'EFE') { $etiquetas[] = 'efectivo'; }
+                        elseif (!$m['esMonedero'] && $m['codigoForma'] !== 'MON' && $m['tipo'] !== 'devolucion') { $etiquetas[] = 'banco'; }
+                        $texto = mb_strtolower(implode(' ', [$m['cliente'], $m['reserva'], $m['recibo'], $m['referencia'], $m['cajero'], $m['detalle'], $m['forma']]), 'UTF-8'); ?>
+                        <tr class="<?php echo $clase; ?>" data-tipo="<?php echo $e(implode(' ', $etiquetas)); ?>" data-texto="<?php echo $e($texto); ?>">
                             <td class="ar-rp__c-hora">
                                 <strong><?php echo date('H:i', $m['ts']); ?></strong>
                                 <?php $diaMov = $m['dia'] ?? date('Y-m-d', $m['ts']); ?>
@@ -458,19 +490,25 @@ require_once __DIR__ . "/inc/layout-top.php";
                             </td>
                             <td class="ar-rp__c-cajero"><i class="fas fa-user me-1 text-body-secondary d-lg-none" aria-hidden="true"></i><?php echo $e($m['cajero']); ?></td>
                             <td class="ar-rp__c-valor text-end">
-                                <strong><?php echo in_array($m['tipo'], ['devolucion', 'devreserva'], true) ? '−' : ''; ?><?php echo $din($m['valor']); ?></strong>
-                                <?php if ($m['esMonedero']): ?><small class="d-block text-body-secondary">con su monedero</small><?php endif; ?>
-                                <?php if ($m['tipo'] === 'pago' && $m['codigoForma'] === 'TRA'): ?><small class="d-block text-warning-emphasis">sin banco</small><?php endif; ?>
-                                <?php if (in_array($m['tipo'], ['deposito', 'devolucion'], true)): ?><small class="d-block text-body-secondary">ahorro del cliente · no es ingreso</small><?php endif; ?>
-                                <?php if ($m['recibo'] !== ''): ?>
-                                    <a class="ar-rp__recibo d-print-none" href="<?php echo APP_URL; ?>reciboPago/?id=<?php echo $m['id']; ?>"
-                                       title="Ver el recibo <?php echo $e($m['recibo']); ?>"><i class="fas fa-receipt me-1" aria-hidden="true"></i><?php echo $e($m['recibo']); ?></a>
-                                <?php endif; ?>
+                                <strong class="ar-rp__monto"><?php echo $salida ? '−' : ''; ?><?php echo $din($m['valor']); ?></strong>
+                                <?php /* Las notas y el recibo: debajo del valor en escritorio; al pie de la ficha en el teléfono. */ ?>
+                                <div class="ar-rp__extra">
+                                    <?php if ($m['esMonedero']): ?><small class="ar-rp__nota-mov">con su monedero</small><?php endif; ?>
+                                    <?php if ($m['tipo'] === 'pago' && $m['codigoForma'] === 'TRA'): ?><small class="ar-rp__nota-mov ar-rp__nota-mov--alerta">sin banco</small><?php endif; ?>
+                                    <?php if (in_array($m['tipo'], ['deposito', 'devolucion'], true)): ?><small class="ar-rp__nota-mov">ahorro del cliente · no es ingreso</small><?php endif; ?>
+                                    <?php if ($m['recibo'] !== ''): ?>
+                                        <a class="ar-rp__recibo d-print-none" href="<?php echo APP_URL; ?>reciboPago/?id=<?php echo $m['id']; ?>"
+                                           title="Ver el recibo <?php echo $e($m['recibo']); ?>"><i class="fas fa-receipt me-1" aria-hidden="true"></i><?php echo $e($m['recibo']); ?></a>
+                                    <?php endif; ?>
+                                </div>
                             </td>
                         </tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>
+                <p class="ar-rp__sin-resultados text-body-secondary text-center p-4 mb-0" id="rpSinResultados" hidden>
+                    <i class="fas fa-filter-circle-xmark d-block fs-3 mb-2" aria-hidden="true"></i>Ningún movimiento coincide con la búsqueda o el filtro.
+                </p>
             </div>
         </div>
     </div>
@@ -480,7 +518,7 @@ require_once __DIR__ . "/inc/layout-top.php";
 /* Cuadre en pantalla: fondo + efectivo cobrado frente a lo contado. No se
    guarda ni se envía. */
 (function () {
-    var cuadre = document.getElementById('cuadre');
+    var cuadre = document.getElementById('rpCuadre');
     if (!cuadre) { return; }
     var esperado = parseFloat(cuadre.dataset.esperado) || 0;
     var fondo = document.getElementById('rpFondo'), contado = document.getElementById('rpContado');
@@ -501,6 +539,56 @@ require_once __DIR__ . "/inc/layout-top.php";
     fondo.addEventListener('input', calcular);
     contado.addEventListener('input', calcular);
 })();
+
+/* Detalle: buscar y filtrar en pantalla (no cambia cifras ni exportación). */
+(function () {
+    var buscar = document.getElementById('rpBuscar');
+    if (!buscar) { return; }
+    var filas = Array.prototype.slice.call(document.querySelectorAll('.ar-rp__tabla > tbody > tr'));
+    var chips = Array.prototype.slice.call(document.querySelectorAll('.ar-rp__chips [data-filtro]'));
+    var cuenta = document.getElementById('rpCuenta'), vacio = document.getElementById('rpSinResultados');
+    var total = filas.length, filtro = '';
+    var sinTildes = function (s) { return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(); };
+    filas.forEach(function (tr) { tr.dataset.busca = sinTildes(tr.dataset.texto || ''); });
+    function aplicar() {
+        var q = sinTildes(buscar.value.trim()), n = 0;
+        filas.forEach(function (tr) {
+            var ok = (!filtro || (' ' + tr.dataset.tipo + ' ').indexOf(' ' + filtro + ' ') !== -1)
+                  && (!q || tr.dataset.busca.indexOf(q) !== -1);
+            tr.hidden = !ok;
+            if (ok) { n++; }
+        });
+        vacio.hidden = n > 0;
+        cuenta.textContent = n === total
+            ? total + (total === 1 ? ' movimiento' : ' movimientos') + ', en orden de hora'
+            : n + ' de ' + total + (total === 1 ? ' movimiento' : ' movimientos');
+    }
+    chips.forEach(function (b) {
+        b.addEventListener('click', function () {
+            filtro = b.dataset.filtro;
+            chips.forEach(function (c) {
+                var activo = c === b;
+                c.classList.toggle('btn-primary', activo);
+                c.classList.toggle('btn-outline-secondary', !activo);
+                c.setAttribute('aria-pressed', activo ? 'true' : 'false');
+            });
+            aplicar();
+        });
+    });
+    buscar.addEventListener('input', aplicar);
+})();
+
+/* Teléfono: mostrar u ocultar los horarios sin ingresos. */
+(function () {
+    var btn = document.querySelector('.ar-rp__ver-vacias'), card = document.getElementById('rpHorarios');
+    if (!btn || !card) { return; }
+    var texto = btn.innerHTML;
+    btn.addEventListener('click', function () {
+        var abierto = card.classList.toggle('ar-rp--vacias-abiertas');
+        btn.setAttribute('aria-expanded', abierto ? 'true' : 'false');
+        btn.innerHTML = abierto ? '<i class="fas fa-chevron-up me-1" aria-hidden="true"></i>Ocultar los horarios sin ingresos' : texto;
+    });
+})();
 </script>
 <?php endif; ?>
 
@@ -518,6 +606,26 @@ require_once __DIR__ . "/inc/layout-top.php";
 .ar-rp__titulo { font-size: 1.25rem; font-weight: 700; margin: 0; }
 .ar-rp__sub { color: var(--bs-secondary-color); font-size: .9rem; }
 .ar-rp__exportar { display: flex; gap: .5rem; }
+.ar-rp__ancla { scroll-margin-top: 4.5rem; }
+
+/* ---- Accesos a cada sección (teléfono y tableta) ---- */
+.ar-rp__nav { display: flex; gap: .4rem; overflow-x: auto; scrollbar-width: none; margin: -.25rem 0 .9rem; padding-bottom: .1rem; }
+.ar-rp__nav::-webkit-scrollbar { display: none; }
+.ar-rp__nav a {
+    flex: none; display: inline-flex; align-items: center; gap: .4rem; min-height: 2.4rem; padding: .3rem .85rem;
+    border: 1px solid var(--bs-border-color); border-radius: 2rem; background: var(--bs-body-bg);
+    color: var(--bs-body-color); text-decoration: none; font-size: .875rem; white-space: nowrap;
+}
+.ar-rp__nav a i { color: var(--rp-tono); }
+.ar-rp__nav a:active { background: var(--bs-tertiary-bg); }
+
+/* ---- Buscar y filtrar el detalle ---- */
+.ar-rp__buscar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; padding: .75rem 1rem; border-bottom: 1px solid var(--bs-border-color-translucent); }
+.ar-rp__buscar .input-group { flex: 1 1 16rem; max-width: 26rem; }
+.ar-rp__chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+.ar-rp__chips .btn { border-radius: 2rem; }
+.ar-rp__extra small { display: block; color: var(--bs-secondary-color); }
+.ar-rp__extra .ar-rp__nota-mov--alerta { color: var(--bs-warning-text-emphasis); }
 
 /* ---- Cifras ---- */
 .ar-rp__cifras { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem; margin-bottom: 1rem; }
@@ -593,19 +701,46 @@ require_once __DIR__ . "/inc/layout-top.php";
     .ar-rp__tabla, .ar-rp__tabla > tbody { display: block; }
     .ar-rp__tabla > thead { display: none; }
     .ar-rp__tabla > tbody { padding: .6rem; }
+    /*
+    | Una ficha por movimiento. Antes las notas del valor («ahorro del
+    | cliente · no es ingreso») ensanchaban la columna del valor y el nombre
+    | del cliente quedaba en una columna de dos letras. Ahora el valor va
+    | solo arriba a la derecha y sus notas y el recibo, al pie a lo ancho:
+    |
+    |   hora   cliente · reserva       valor
+    |   hora   forma de pago
+    |          cajero
+    |   [notas]  [recibo]
+    */
     .ar-rp__tabla > tbody > tr {
-        display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .2rem .75rem;
+        display: grid; grid-template-columns: 4.3rem minmax(0, 1fr) auto; gap: .2rem .7rem;
+        grid-template-areas: "hora quien valor" "hora forma forma" "hora cajero cajero" "extra extra extra";
         padding: .75rem; margin-bottom: .6rem;
         border: 1px solid var(--bs-border-color); border-radius: var(--bs-border-radius-lg); background: var(--bs-body-bg);
     }
+    .ar-rp__tabla > tbody > tr[hidden] { display: none; }
     .ar-rp__tabla > tbody > tr.ar-rp__mov--monedero { background: var(--bs-tertiary-bg); }
+    .ar-rp__tabla > tbody > tr.ar-rp__mov--salida { box-shadow: inset 3px 0 0 var(--bs-danger); }
     .ds-core .ar-rp__tabla > tbody > tr > td { display: block; padding: 0 !important; border: 0; background: transparent; }
-    .ar-rp__c-hora   { grid-column: 1; grid-row: 1 / span 2; min-width: 3.2rem; }
-    .ar-rp__c-quien  { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
-    .ar-rp__c-valor  { grid-column: 3; grid-row: 1 / span 2; }
-    .ar-rp__c-forma  { grid-column: 2; grid-row: 2; font-size: .9rem; }
-    .ar-rp__c-cajero { grid-column: 2; grid-row: 3; font-size: .8rem; color: var(--bs-secondary-color); }
-    .ar-rp__recibo { padding: .35rem 0; }
+    .ds-core .ar-rp__tabla > tbody > tr > td.ar-rp__c-valor { display: contents; }
+    .ar-rp__c-hora   { grid-area: hora; }
+    .ar-rp__c-hora small { white-space: nowrap; font-size: .75rem; }
+    .ar-rp__c-quien  { grid-area: quien; min-width: 0; overflow-wrap: anywhere; }
+    .ar-rp__monto    { grid-area: valor; text-align: right; white-space: nowrap; font-size: 1.05rem; }
+    .ar-rp__c-forma  { grid-area: forma; font-size: .9rem; min-width: 0; }
+    .ar-rp__c-cajero { grid-area: cajero; font-size: .8rem; color: var(--bs-secondary-color); }
+    .ar-rp__extra {
+        grid-area: extra; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem;
+        margin-top: .35rem; padding-top: .45rem; border-top: 1px dashed var(--bs-border-color); text-align: left;
+    }
+    .ar-rp__extra:not(:has(small, a)) { display: none; }
+    .ar-rp__extra small {
+        display: inline-block; padding: .1rem .5rem; border-radius: 2rem; font-size: .75rem;
+        background: var(--bs-secondary-bg-subtle); color: var(--bs-secondary-text-emphasis);
+    }
+    .ar-rp__extra .ar-rp__nota-mov--alerta { background: var(--bs-warning-bg-subtle); }
+    .ar-rp__recibo { margin: 0 0 0 auto; padding: .3rem .6rem; border: 1px solid var(--bs-border-color); border-radius: 2rem; text-decoration: none; }
+    .ar-rp__buscar .input-group { max-width: none; }
 }
 @media (max-width: 575.98px) {
     .ar-rp__atajos .btn { flex: 1 1 auto; min-height: 2.5rem; display: inline-flex; align-items: center; justify-content: center; }
@@ -637,6 +772,18 @@ require_once __DIR__ . "/inc/layout-top.php";
     .ar-rp__hora-etq small { white-space: normal; }
     .ar-rp__horas li.ar-rp__horas-total { grid-template-areas: "etq val"; border: 0; border-top: 1px solid var(--bs-border-color); border-radius: 0; }
     .ar-rp__horas-total .ar-rp__hora-pista { display: none; }
+    /* Los horarios sin ingresos, plegados hasta que se pidan. */
+    .ar-rp--sin-plegado:not(.ar-rp--vacias-abiertas) .ar-rp__hora--vacia { display: none; }
+    .ar-rp__horas li.ar-rp__hora--vacia { padding: .45rem .75rem; }
+    .ar-rp__horas li.ar-rp__hora--vacia .ar-rp__hora-pista { display: none; }
+    /* Buscar y filtrar: el buscador a lo ancho y los filtros en una fila que se desliza. */
+    .ar-rp__buscar { padding: .65rem .75rem; }
+    .ar-rp__buscar .input-group { flex-basis: 100%; }
+    .ar-rp__buscar .form-control { min-height: 2.5rem; font-size: 1rem; }
+    .ar-rp__chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; width: 100%; }
+    .ar-rp__chips::-webkit-scrollbar { display: none; }
+    .ar-rp__chips .btn { flex: none; min-height: 2.25rem; }
+    .ar-rp__tabla > tbody { padding: .5rem; }
 }
 
 /* ---- Impresión: sólo el reporte ---- */

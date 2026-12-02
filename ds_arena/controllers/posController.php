@@ -957,11 +957,75 @@ class posController extends arenaController
     /** Ventas de un día (o una búsqueda por número), con su forma de pago. */
     public function ventas(string $dia, string $buscar = '', int $usuario = 0): array
     {
-        $sql = "SELECT v.venta_id, v.venta_numero, v.venta_total, v.venta_descuento, v.venta_estado, v.venta_fecharegistro,
+        return $this->ventasPeriodo($dia, $dia, $buscar, $usuario, 300);
+    }
+
+    /*======================================================================
+      Reportes › Ventas por periodo (2026-12-01)
+
+      La pantalla pasó de un día a un periodo (Hoy, Ayer, 7 días, el mes),
+      con PDF y Excel. ventas() y resumenVentasDia() siguen existiendo y
+      delegan aquí con desde = hasta.
+      ====================================================================*/
+
+    /** Máximo de ventas que se listan en pantalla; el PDF y el Excel llevan todas (hasta 5000). */
+    public const VENTAS_LISTA_MAX = 500;
+
+    /**
+     * Normaliza el filtro: fechas válidas y en orden (hoy por defecto), el
+     * enlace antiguo ?dia=, la búsqueda (texto plano, 40) y el vendedor.
+     */
+    public function filtroVentas(array $q): array
+    {
+        $fecha = static function ($v): ?string {
+            $v = (string)$v;
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $v)) { return null; }
+            [$a, $m, $d] = array_map('intval', explode('-', $v));
+            return checkdate($m, $d, $a) ? $v : null;
+        };
+        $hoy   = date('Y-m-d');
+        $dia   = $fecha($q['dia'] ?? '');                 /* posVentas/?dia=AAAA-MM-DD: un solo día */
+        $desde = $fecha($q['desde'] ?? '') ?? $dia ?? $hoy;
+        $hasta = $fecha($q['hasta'] ?? '') ?? $dia ?? $desde;
+        if ($hasta < $desde) { [$desde, $hasta] = [$hasta, $desde]; }
+        $recortado = false;
+        if ((strtotime($hasta) - strtotime($desde)) / 86400 >= self::REPORTE_MAX_DIAS) {
+            $desde = date('Y-m-d', strtotime($hasta . ' -' . (self::REPORTE_MAX_DIAS - 1) . ' days'));
+            $recortado = true;
+        }
+        return [
+            'desde'     => $desde,
+            'hasta'     => $hasta,
+            'buscar'    => trim(mb_substr(strip_tags((string)($q['q'] ?? '')), 0, 40)),
+            'vendedor'  => max(0, (int)($q['vendedor'] ?? 0)),
+            'recortado' => $recortado,
+        ];
+    }
+
+    /** Quienes han vendido: el filtro «Vendedor» (sólo para quien ve las de todos). */
+    public function vendedoresVentas(): array
+    {
+        return $this->filas(
+            "SELECT u.usuario_id, u.usuario_usuario
+               FROM seguridad_usuario u
+              WHERE u.usuario_id IN (SELECT venta_usuarioid FROM dsa_venta)
+              ORDER BY u.usuario_usuario");
+    }
+
+    /**
+     * Las ventas de un periodo (o una búsqueda por número o cliente en todas
+     * las fechas), de la más reciente a la más antigua, con sus formas de pago
+     * (nombre y código) y el resumen de lo vendido.
+     */
+    public function ventasPeriodo(string $desde, string $hasta, string $buscar = '', int $usuario = 0, int $limite = self::VENTAS_LISTA_MAX): array
+    {
+        $sql = "SELECT v.venta_id, v.venta_numero, v.venta_subtotal, v.venta_total, v.venta_descuento, v.venta_estado, v.venta_fecharegistro,
                        " . ($this->ventasConRegistro() ? "v.venta_origen," : "'P' AS venta_origen,") . "
                        u.usuario_usuario AS vendedor, cl.cliente_nombre,
                        (SELECT GROUP_CONCAT(f.forma_nombre SEPARATOR ', ') FROM dsa_venta_pago vp JOIN dsa_forma_ingreso f ON f.forma_id = vp.pago_formaid
                          WHERE vp.pago_ventaid = v.venta_id) AS formas,
+                       (SELECT GROUP_CONCAT(f.forma_codigo SEPARATOR ',') FROM dsa_venta_pago vp JOIN dsa_forma_ingreso f ON f.forma_id = vp.pago_formaid
+                         WHERE vp.pago_ventaid = v.venta_id) AS codigos,
                        (SELECT COUNT(*) FROM dsa_venta_detalle d WHERE d.detalle_ventaid = v.venta_id) AS lineas,
                        (SELECT GROUP_CONCAT(CONCAT(TRIM(TRAILING '.' FROM TRIM(TRAILING '0' FROM d.detalle_cantidad)), ' ', d.detalle_nombre) SEPARATOR ', ')
                           FROM dsa_venta_detalle d WHERE d.detalle_ventaid = v.venta_id) AS resumen
@@ -975,16 +1039,26 @@ class posController extends arenaController
             $p[':b'] = '%' . $buscar . '%'; $p[':b2'] = '%' . $buscar . '%';
         } else {
             $sql .= " AND v.venta_fecharegistro >= :d AND v.venta_fecharegistro < :d2";
-            $p[':d'] = $dia . ' 00:00:00'; $p[':d2'] = date('Y-m-d', strtotime($dia . ' +1 day')) . ' 00:00:00';
+            $p[':d'] = $desde . ' 00:00:00'; $p[':d2'] = date('Y-m-d', strtotime($hasta . ' +1 day')) . ' 00:00:00';
         }
         if ($usuario > 0) { $sql .= " AND v.venta_usuarioid = :u"; $p[':u'] = $usuario; }
-        return $this->filas($sql . " ORDER BY v.venta_id DESC LIMIT 300", $p);
+        return $this->filas($sql . " ORDER BY v.venta_fecharegistro DESC, v.venta_id DESC LIMIT " . max(1, min(5000, $limite)), $p);
     }
 
     /** Las cifras de las ventas de un día: vigentes, anuladas, por forma, margen y lo más vendido. */
     public function resumenVentasDia(string $dia, int $usuario = 0): array
     {
-        $p = [':d' => $dia . ' 00:00:00', ':d2' => date('Y-m-d', strtotime($dia . ' +1 day')) . ' 00:00:00'];
+        return $this->resumenVentas($dia, $dia, $usuario);
+    }
+
+    /**
+     * Las cifras de un periodo: vigentes, anuladas, registradas después,
+     * por forma de pago, margen, cada producto (con su costo), por día y por
+     * vendedor. Sólo cuentan las vigentes, salvo «anuladas» y «anulado».
+     */
+    public function resumenVentas(string $desde, string $hasta, int $usuario = 0): array
+    {
+        $p = [':d' => $desde . ' 00:00:00', ':d2' => date('Y-m-d', strtotime($hasta . ' +1 day')) . ' 00:00:00'];
         $filtroU = '';
         if ($usuario > 0) { $filtroU = ' AND v.venta_usuarioid = :u'; $p[':u'] = $usuario; }
         $base = "FROM dsa_venta v WHERE v.venta_fecharegistro >= :d AND v.venta_fecharegistro < :d2" . $filtroU;
@@ -995,21 +1069,37 @@ class posController extends arenaController
         $costo = (float)$this->escalar("SELECT COALESCE(SUM(d.detalle_costo * d.detalle_cantidad), 0)
                                           FROM dsa_venta_detalle d JOIN dsa_venta v ON v.venta_id = d.detalle_ventaid
                                          WHERE v.venta_estado = 'A' AND v.venta_fecharegistro >= :d AND v.venta_fecharegistro < :d2" . $filtroU, $p);
-        $formas = $this->filas("SELECT f.forma_nombre, SUM(vp.pago_valor) total, COUNT(*) n
+        $vigentes = "WHERE v.venta_estado = 'A' AND v.venta_fecharegistro >= :d AND v.venta_fecharegistro < :d2" . $filtroU;
+        /* Las columnas no agregadas van todas en el GROUP BY (ONLY_FULL_GROUP_BY en producción). */
+        $formas = $this->filas("SELECT f.forma_nombre, f.forma_codigo, SUM(vp.pago_valor) total, COUNT(*) n
                                   FROM dsa_venta v JOIN dsa_venta_pago vp ON vp.pago_ventaid = v.venta_id
                                   JOIN dsa_forma_ingreso f ON f.forma_id = vp.pago_formaid
-                                 WHERE v.venta_estado = 'A' AND v.venta_fecharegistro >= :d AND v.venta_fecharegistro < :d2" . $filtroU . "
-                                 GROUP BY f.forma_id ORDER BY total DESC", $p);
-        $top = $this->filas("SELECT d.detalle_nombre nombre, SUM(d.detalle_cantidad) cantidad, SUM(d.detalle_subtotal) total
-                               FROM dsa_venta_detalle d JOIN dsa_venta v ON v.venta_id = d.detalle_ventaid
-                              WHERE v.venta_estado = 'A' AND v.venta_fecharegistro >= :d AND v.venta_fecharegistro < :d2" . $filtroU . "
-                              GROUP BY d.detalle_productoid, d.detalle_nombre ORDER BY cantidad DESC LIMIT 5", $p);
+                                 $vigentes
+                                 GROUP BY f.forma_id, f.forma_nombre, f.forma_codigo ORDER BY total DESC", $p);
+        $productos = $this->filas("SELECT d.detalle_nombre nombre, SUM(d.detalle_cantidad) cantidad, SUM(d.detalle_subtotal) total,
+                                          SUM(d.detalle_costo * d.detalle_cantidad) costo, COUNT(DISTINCT v.venta_id) ventas
+                                     FROM dsa_venta_detalle d JOIN dsa_venta v ON v.venta_id = d.detalle_ventaid
+                                    $vigentes
+                                    GROUP BY d.detalle_productoid, d.detalle_nombre ORDER BY cantidad DESC, total DESC", $p);
+        $dias = [];
+        foreach ($this->filas("SELECT DATE(v.venta_fecharegistro) dia, COUNT(*) n, SUM(v.venta_total) total
+                                 FROM dsa_venta v $vigentes
+                                GROUP BY DATE(v.venta_fecharegistro) ORDER BY dia", $p) as $d) {
+            $dias[$d['dia']] = ['n' => (int)$d['n'], 'total' => (float)$d['total']];
+        }
+        $vendedores = $this->filas("SELECT v.venta_usuarioid, COALESCE(u.usuario_usuario, '—') vendedor, COUNT(*) n, SUM(v.venta_total) total
+                                      FROM dsa_venta v LEFT JOIN seguridad_usuario u ON u.usuario_id = v.venta_usuarioid
+                                     $vigentes
+                                     GROUP BY v.venta_usuarioid, u.usuario_usuario ORDER BY total DESC", $p);
+        $registradas = $this->ventasConRegistro()
+            ? (int)$this->escalar("SELECT COUNT(*) FROM dsa_venta v $vigentes AND v.venta_origen = 'R'", $p) : 0;
         $total = (float)($t['total'] ?? 0);
         return ['ventas' => (int)($t['n'] ?? 0), 'anuladas' => (int)($t['nx'] ?? 0), 'total' => $total,
                 'descuentos' => (float)($t['descuentos'] ?? 0), 'anulado' => (float)($t['anulado'] ?? 0),
                 'costo' => round($costo, 2), 'margen' => round($total - $costo, 2),
                 'ticket' => (int)($t['n'] ?? 0) > 0 ? round($total / (int)$t['n'], 2) : 0.0,
-                'formas' => $formas, 'top' => $top];
+                'formas' => $formas, 'top' => array_slice($productos, 0, 5), 'productos' => $productos,
+                'dias' => $dias, 'vendedores' => $vendedores, 'registradas' => $registradas];
     }
 
     /**

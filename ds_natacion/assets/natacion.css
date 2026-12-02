@@ -84,6 +84,51 @@ a.nt-kpi:hover { border-color: var(--nt-acento); }
 .nt-seccion:first-child { margin-top: 0; }
 .nt-requerido::after { content: " *"; color: #b91c1c; }
 .nt-aviso { font-size: .85rem; border-left: 3px solid var(--nt-acento); background: var(--nt-acento-suave); padding: .5rem .75rem; border-radius: .25rem; }
+/* Balance › Ingresos y Egresos: periodo, PDF/Excel y desgloses (2026-12-02). */
+.nt-caja__atajos { display: flex; gap: .4rem; margin-bottom: .75rem; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+.nt-caja__atajos::-webkit-scrollbar { display: none; }
+.nt-caja__atajos .nt-chip { flex: none; }
+.nt-caja__cabecera { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; margin: 0 0 1rem; }
+.nt-caja__titulo { font-size: 1.25rem; font-weight: 700; margin: 0; }
+.nt-caja__sub { color: var(--bs-secondary-color); font-size: .9rem; }
+.nt-caja__exportar { display: flex; gap: .5rem; }
+.nt-caja__exportar .btn { min-height: 2.75rem; display: inline-flex; align-items: center; justify-content: center; min-width: 6.5rem; }
+.nt-caja__filtros summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; align-items: center; gap: .5rem; }
+.nt-caja__filtros summary::-webkit-details-marker { display: none; }
+.nt-caja__filtros summary .fa-chevron-down { margin-left: auto; transition: transform .2s; }
+.nt-caja__filtros[open] summary .fa-chevron-down { transform: rotate(180deg); }
+.nt-desglose { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.nt-desglose .card { margin: 0; overflow: hidden; }
+.nt-desglose .card-title { font-size: .95rem; font-weight: 600; }
+.nt-desglose__fila { display: grid; grid-template-columns: 1fr auto auto; gap: .25rem .75rem; align-items: center; padding: .5rem 1rem; border-bottom: 1px solid var(--bs-border-color-translucent); font-size: .9rem; }
+.nt-desglose__fila:last-child { border-bottom: 0; }
+.nt-desglose__fila .nt-n { color: var(--bs-secondary-color); font-size: .8rem; white-space: nowrap; }
+.nt-desglose__fila strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nt-desglose__barra { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--bs-tertiary-bg); overflow: hidden; }
+.nt-desglose__barra span { display: block; height: 100%; background: var(--nt-acento); }
+.nt-desglose__barra.is-rojo span { background: #b91c1c; }
+.nt-desglose__total { background: var(--bs-tertiary-bg); font-weight: 700; }
+@media (max-width: 575.98px) {
+    /* Cifras de a dos; el total, a lo ancho. */
+    .nt-kpis--caja { grid-template-columns: 1fr 1fr; gap: .5rem; }
+    .nt-kpis--caja .nt-kpi:first-child { grid-column: 1 / -1; }
+    .nt-kpis--caja .nt-kpi:not(:first-child) { padding: .6rem; gap: .5rem; }
+    .nt-kpis--caja .nt-kpi:not(:first-child) .nt-kpi__icono { display: none; }
+    .nt-kpis--caja .nt-kpi:not(:first-child) .nt-kpi__valor { font-size: 1.1rem; }
+    .nt-caja__exportar { width: 100%; }
+    .nt-caja__exportar .btn { flex: 1 1 0; }
+    .nt-caja__titulo { font-size: 1.1rem; }
+}
+
+/* Pasos del alta: 1 representante → 2 nadador (2026-12-02). */
+.nt-pasos { display: flex; gap: .5rem; list-style: none; margin: 0 0 1rem; padding: 0; font-size: .85rem; }
+.nt-pasos li { flex: 1; display: flex; align-items: center; gap: .4rem; padding: .45rem .6rem; border-radius: 2rem;
+               background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); }
+.nt-pasos li > span, .nt-pasos li > i { flex: none; width: 1.4rem; height: 1.4rem; border-radius: 50%; display: grid; place-items: center;
+               font-size: .75rem; font-weight: 700; background: var(--bs-secondary-bg); }
+.nt-pasos .is-hecho > i { background: var(--bs-success); color: #fff; }
+.nt-pasos .is-actual { background: var(--nt-acento-suave); color: var(--bs-emphasis-color); font-weight: 600; }
+.nt-pasos .is-actual > span { background: var(--nt-acento); color: #fff; }
 .nt-horario-fila { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr auto; gap: .5rem; align-items: end; margin-bottom: .5rem; }
 @media (max-width: 575.98px) {
     .nt-horario-fila { grid-template-columns: 1fr 1fr; padding: .5rem; border: 1px dashed var(--bs-border-color); border-radius: .5rem; }

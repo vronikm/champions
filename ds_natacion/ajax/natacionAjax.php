@@ -16,6 +16,7 @@ require_once __DIR__ . "/../../ds_core/inc/session_start.php";
 
 use natacion\controllers\natacionController;
 use natacion\controllers\cajaController;
+use natacion\controllers\inscripcionController;
 
 function natacion_rechazar(int $codigo, array $alerta): void
 {
@@ -95,6 +96,9 @@ $operaciones = [
     'consultarCuenta'        => [cajaController::class, 'consultarCuenta'],
     'registrarCobro'         => [cajaController::class, 'registrarCobro'],
     'anularRecibo'           => [cajaController::class, 'anularRecibo'],
+    'enviarReciboCorreo'     => [cajaController::class, 'enviarReciboCorreo'],
+    /* Inscripción online */
+    'generarEnlaceInscripcion' => [inscripcionController::class, 'generarEnlace'],
     'registrarEgreso'        => [cajaController::class, 'registrarEgreso'],
     'anularEgreso'           => [cajaController::class, 'anularEgreso'],
 ];

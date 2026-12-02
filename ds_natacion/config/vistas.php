@@ -13,11 +13,12 @@
 
 return [
     'panel',
-    'cobroForm', 'reciboVer',
+    'cobroForm', 'reciboVer', 'reciboPdf',
     'nadadorList', 'nadadorForm', 'nadadorFicha',
     'representanteList', 'representanteForm',
     'cursoList', 'cursoForm', 'cursoInscritos',
     'pendienteList',
+    'inscripcionEnlace', 'inscripcionPendientes',   /* Inscripción online (migración 110) */
     'ingresoList',
     'egresoList', 'egresoForm',
     'piscinaList', 'piscinaForm',

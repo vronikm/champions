@@ -5,7 +5,9 @@
 |--------------------------------------------------------------------------
 | FPDF con la cabecera (logo de la sede, título y contexto, raya del tono
 | de Arena) y el pie («Generado el … por …» y «Página X de N»). La usan
-| exportar-reportePagos.php y exportar-posVentas.php.
+| exportar-reportePagos.php y exportar-posVentas.php, y también Natación
+| (ds_natacion/views/inc/exportar-caja.php: Ingresos y Egresos), con su
+| propio $tono.
 |
 | $alSaltar: lo que se repite arriba al cambiar de página (las cabeceras
 | de la tabla que se está dibujando). t() pasa el texto a Windows-1252,
@@ -22,6 +24,8 @@ if (!class_exists('DsPdfReporteArena')) {
         public string $subtitulo = '';
         public string $pieTexto = '';
         public int $sedeLogo = 0;
+        /** Color de la raya de la cabecera (RGB). Natación usa el suyo (2026-12-02). */
+        public array $tono = [14, 116, 144];
         /** Lo que se repite arriba al cambiar de página (las cabeceras de una tabla). */
         public $alSaltar = null;
 
@@ -56,7 +60,7 @@ if (!class_exists('DsPdfReporteArena')) {
             $this->SetFont('Helvetica', '', 8.5);
             $this->SetTextColor(90, 90, 90);
             $this->Cell(0, 4.5, $this->cabe($this->subtitulo, $this->GetPageWidth() - $tx - $this->rMargin), 0, 0, 'L');
-            $this->SetDrawColor(14, 116, 144);
+            $this->SetDrawColor($this->tono[0], $this->tono[1], $this->tono[2]);
             $this->SetLineWidth(0.5);
             $this->Line($x, 22, $this->GetPageWidth() - $this->rMargin, 22);
             $this->SetLineWidth(0.2);

@@ -378,6 +378,18 @@ class cajaController extends natacionController
       Recibos: lectura y anulación
       ====================================================================*/
 
+    /** «Martes 2 de diciembre de 2026» o «Del 01/12/2026 al 02/12/2026». */
+    public static function periodoTexto(string $desde, string $hasta): string
+    {
+        if ($desde !== $hasta) {
+            return 'Del ' . date('d/m/Y', strtotime($desde)) . ' al ' . date('d/m/Y', strtotime($hasta));
+        }
+        $meses = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+        $dias  = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+        $t = strtotime($desde);
+        return ucfirst($dias[(int)date('w', $t)]) . ' ' . (int)date('j', $t) . ' de ' . $meses[(int)date('n', $t)] . ' de ' . date('Y', $t);
+    }
+
     /** Filtros de fecha de un listado: del 1 del mes a hoy, por omisión. */
     public static function filtroFechas(array $q): array
     {
@@ -435,13 +447,55 @@ class cajaController extends natacionController
         return $r;
     }
 
+    /**
+     * Desgloses del reporte de ingresos (2026-12-02), sobre TODO el filtro
+     * (no sólo las filas que se listan): por concepto (líneas de los recibos
+     * cobrados), por día y lo anulado. Pantalla, PDF y Excel usan éstos.
+     */
+    public function resumenIngresos(array $f): array
+    {
+        [$w, $p] = $this->condicionesRecibos(['estado' => 'C'] + $f);
+        $r = ['conceptos' => [], 'dias' => [], 'anulados' => ['n' => 0, 'total' => 0.0]];
+        foreach ($this->filas(
+            "SELECT x.pago_tipo, COUNT(DISTINCT r.recibo_id) AS n, SUM(x.pago_valor) AS t
+               FROM dsn_recibo r JOIN dsn_pago x ON x.pago_reciboid = r.recibo_id
+              WHERE $w GROUP BY x.pago_tipo ORDER BY t DESC", $p) as $x) {
+            $r['conceptos'][$x['pago_tipo']] = ['n' => (int)$x['n'], 'total' => (float)$x['t']];
+        }
+        foreach ($this->filas("SELECT r.recibo_fecha AS d, COUNT(*) AS n, SUM(r.recibo_total) AS t FROM dsn_recibo r WHERE $w GROUP BY r.recibo_fecha ORDER BY r.recibo_fecha", $p) as $x) {
+            $r['dias'][$x['d']] = ['n' => (int)$x['n'], 'total' => (float)$x['t']];
+        }
+        [$wa, $pa] = $this->condicionesRecibos(['estado' => 'A'] + $f);
+        $a = $this->fila("SELECT COUNT(*) AS n, COALESCE(SUM(r.recibo_total), 0) AS t FROM dsn_recibo r WHERE $wa", $pa);
+        $r['anulados'] = ['n' => (int)($a['n'] ?? 0), 'total' => (float)($a['t'] ?? 0)];
+        return $r;
+    }
+
+    /** Desgloses del reporte de egresos: por forma de pago, por día y lo anulado. */
+    public function resumenEgresos(array $f): array
+    {
+        [$w, $p] = $this->condicionesEgresos(['estado' => 'C'] + $f);
+        $r = ['formas' => [], 'dias' => [], 'anulados' => ['n' => 0, 'total' => 0.0]];
+        foreach ($this->filas("SELECT e.egreso_forma AS k, COUNT(*) AS n, SUM(e.egreso_valor) AS t FROM dsn_egreso e WHERE $w GROUP BY e.egreso_forma ORDER BY t DESC", $p) as $x) {
+            $r['formas'][$x['k']] = ['n' => (int)$x['n'], 'total' => (float)$x['t']];
+        }
+        foreach ($this->filas("SELECT e.egreso_fecha AS d, COUNT(*) AS n, SUM(e.egreso_valor) AS t FROM dsn_egreso e WHERE $w GROUP BY e.egreso_fecha ORDER BY e.egreso_fecha", $p) as $x) {
+            $r['dias'][$x['d']] = ['n' => (int)$x['n'], 'total' => (float)$x['t']];
+        }
+        [$wa, $pa] = $this->condicionesEgresos(['estado' => 'A'] + $f);
+        $a = $this->fila("SELECT COUNT(*) AS n, COALESCE(SUM(e.egreso_valor), 0) AS t FROM dsn_egreso e WHERE $wa", $pa);
+        $r['anulados'] = ['n' => (int)($a['n'] ?? 0), 'total' => (float)($a['t'] ?? 0)];
+        return $r;
+    }
+
     public function recibo(int $id): ?array
     {
         return $this->fila(
-            "SELECT r.*, pi.piscina_nombre, pi.piscina_sedeid, s.sede_nombre, s.sede_direccion, s.sede_telefono,
+            "SELECT r.*, pi.piscina_nombre, pi.piscina_sedeid, s.sede_nombre, s.sede_direccion, s.sede_telefono, s.sede_email,
                     CONCAT_WS(' ', n.nadador_primernombre, n.nadador_segundonombre, n.nadador_apellidopaterno, n.nadador_apellidomaterno) AS nadador,
-                    n.nadador_identificacion,
+                    n.nadador_identificacion, n.nadador_correo, n.nadador_celular,
                     CONCAT(rp.representante_nombres, ' ', rp.representante_apellidos) AS representante, rp.representante_identificacion,
+                    rp.representante_id, rp.representante_correo, rp.representante_celular, rp.representante_parentesco,
                     u.usuario_usuario AS cajero, ua.usuario_usuario AS anulado_por
                FROM dsn_recibo r
                JOIN dsn_piscina pi ON pi.piscina_id = r.recibo_piscinaid
@@ -458,6 +512,295 @@ class cajaController extends natacionController
     public function lineasRecibo(int $reciboId): array
     {
         return $this->filas("SELECT * FROM dsn_pago WHERE pago_reciboid = :r ORDER BY pago_id", [':r' => $reciboId]);
+    }
+
+    /*======================================================================
+      Recibos: PDF y envío (2026-12-02, como Fútbol › pagosRecibo y
+      Arena › reciboPago)
+      ====================================================================*/
+
+    /**
+     * A quién se le envía el recibo: el representante del nadador si lo
+     * tiene (el menor no recibe), si no el propio nadador; el visitante de
+     * taquilla no tiene datos de contacto.
+     */
+    public static function destinatarioRecibo(array $r): array
+    {
+        $limpio = static fn ($t) => trim(preg_replace('/\s+/u', ' ', (string)$t));
+        if ($limpio($r['representante'] ?? '') !== '') {
+            return ['nombre' => $limpio($r['representante']), 'quien' => 'representante',
+                    'subtitulo' => 'Representante de ' . $limpio($r['nadador']),
+                    'correo' => trim((string)$r['representante_correo']), 'celular' => trim((string)$r['representante_celular']),
+                    'ficha' => 'representanteForm/?id=' . (int)$r['representante_id']];
+        }
+        if ($limpio($r['nadador'] ?? '') !== '') {
+            return ['nombre' => $limpio($r['nadador']), 'quien' => 'nadador', 'subtitulo' => 'Nadador titular',
+                    'correo' => trim((string)$r['nadador_correo']), 'celular' => trim((string)$r['nadador_celular']),
+                    'ficha' => 'nadadorForm/?id=' . (int)$r['recibo_nadadorid']];
+        }
+        return ['nombre' => $limpio($r['recibo_cliente'] ?? '') ?: 'Consumidor final', 'quien' => 'visitante',
+                'subtitulo' => 'Visitante', 'correo' => '', 'celular' => '', 'ficha' => ''];
+    }
+
+    /** «Veinticinco dólares con 50/100» (la misma regla que Arena). */
+    public static function montoEnLetras(float $valor): string
+    {
+        $entero = (int)floor(round($valor, 2));
+        $cent   = (int)round((round($valor, 2) - $entero) * 100);
+        $texto  = $entero === 0 ? 'cero' : self::apocope(self::letras($entero));
+        return ucfirst($texto) . ' ' . ($entero === 1 ? 'dólar' : 'dólares') . ' con ' . str_pad((string)$cent, 2, '0', STR_PAD_LEFT) . '/100';
+    }
+
+    private static function apocope(string $t): string
+    {
+        return preg_replace(['/veintiuno$/u', '/uno$/u'], ['veintiún', 'un'], $t);
+    }
+
+    private static function letras(int $n): string
+    {
+        static $base = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve',
+            'diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho',
+            'diecinueve', 'veinte', 'veintiuno', 'veintidós', 'veintitrés', 'veinticuatro', 'veinticinco',
+            'veintiséis', 'veintisiete', 'veintiocho', 'veintinueve'];
+        static $decenas  = [3 => 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa'];
+        static $centenas = [1 => 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos',
+            'seiscientos', 'setecientos', 'ochocientos', 'novecientos'];
+        if ($n >= 1000000) {
+            $m = intdiv($n, 1000000); $resto = $n % 1000000;
+            return ($m === 1 ? 'un millón' : self::apocope(self::letras($m)) . ' millones') . ($resto ? ' ' . self::letras($resto) : '');
+        }
+        if ($n >= 1000) {
+            $k = intdiv($n, 1000); $resto = $n % 1000;
+            return ($k === 1 ? 'mil' : self::apocope(self::letras($k)) . ' mil') . ($resto ? ' ' . self::letras($resto) : '');
+        }
+        if ($n >= 100) {
+            if ($n === 100) return 'cien';
+            $resto = $n % 100;
+            return $centenas[intdiv($n, 100)] . ($resto ? ' ' . self::letras($resto) : '');
+        }
+        if ($n < 30) return $base[$n];
+        $u = $n % 10;
+        return $decenas[intdiv($n, 10)] . ($u ? ' y ' . $base[$u] : '');
+    }
+
+    /**
+     * El PDF del recibo, en memoria: lo abren «Ver / imprimir» y
+     * «Descargar», va adjunto por correo y es el archivo que se comparte
+     * por WhatsApp. Ancho de media hoja (210 mm) y alto según las líneas.
+     * FPDF trabaja en Windows-1252: todo texto pasa por $t().
+     */
+    public function reciboPdf(array $r, array $lineas): string
+    {
+        require_once DS_HUB_PATH . 'ds_futbol/app/lib/fpdf.php';
+        require_once DS_HUB_PATH . 'ds_futbol/app/lib/barcode.php';
+
+        $t      = static fn ($s) => mb_convert_encoding((string)$s, 'Windows-1252', 'UTF-8');
+        $din    = static fn ($v) => '$' . number_format((float)$v, 2);
+        $corta  = static function ($pdf, string $s, float $ancho): string {
+            while ($pdf->GetStringWidth($s) > $ancho && strlen($s) > 4) { $s = substr($s, 0, -4) . '...'; }
+            return $s;
+        };
+        $sede    = (int)$r['piscina_sedeid'];
+        $numero  = self::numeroRecibo($r['recibo_numero']);
+        $anulado = $r['recibo_estado'] === 'A';
+        $dest    = self::destinatarioRecibo($r);
+        $maxL    = 14;                                   /* líneas que caben; el resto se resume */
+        $nL      = min(count($lineas), $maxL) + (count($lineas) > $maxL ? 1 : 0);
+        /* Cabecera y datos (91) + títulos (6) + líneas + total (10) + QR (27)
+           + «Emitido…» (4) + el pie del sistema (ds_pdf_pie, ~9). */
+        $alto    = 147 + $nL * 6;
+
+        /* FPDF ordena el tamaño (lado menor, lado mayor): con más de 210 mm
+           de alto la hoja tiene que ir en vertical o se gira y se corta. */
+        $pdf = new \FPDF($alto <= 210 ? 'L' : 'P', 'mm', [$alto, 210]);
+        $pdf->SetAutoPageBreak(false);
+        $pdf->SetMargins(0, 0, 0);
+        $pdf->SetTitle($t('Recibo Nº ' . $numero), false);
+        $pdf->AddPage();
+        $pdf->SetLineWidth(0.1);
+
+        /* Cabecera: logo, organización y piscina; número y fecha. */
+        $pdf->Rect(10, 10, 190, 40);
+        ds_logo_dibujar($pdf, $sede, 15, 14, 30, 30);
+        $org = $t(ds_nombre_organizacion_may($sede));
+        $tam = 12;
+        $pdf->SetFont('Arial', 'B', $tam);
+        while ($tam > 9 && $pdf->GetStringWidth($org) > 85) { $tam -= 0.5; $pdf->SetFontSize($tam); }
+        $pdf->SetXY(50, 14); $pdf->Cell(85, 6, $corta($pdf, $org, 85), 0, 0, 'L');
+        $pdf->SetFont('Arial', '', 8);
+        $pdf->SetXY(50, 20); $pdf->Cell(85, 5, $t('Natación · ' . $r['piscina_nombre']), 0, 0, 'L');
+        $y = 27;
+        foreach (['Dirección: ' => $r['sede_direccion'], 'Teléfono: ' => $r['sede_telefono'], 'Correo: ' => $r['sede_email']] as $et => $v) {
+            if (trim((string)$v) === '') continue;
+            $pdf->SetXY(50, $y); $pdf->Cell(85, 5, $corta($pdf, $t($et . $v), 85), 0, 0, 'L'); $y += 5;
+        }
+
+        $pdf->Rect(140, 14, 55, 15);
+        $pdf->SetXY(140, 15); $pdf->SetFont('Arial', '', 7);  $pdf->Cell(55, 4, 'RECIBO DE PAGO', 0, 0, 'C');
+        $pdf->SetXY(140, 20); $pdf->SetFont('Arial', 'B', 14); $pdf->Cell(55, 8, $t('Nº ' . $numero), 0, 0, 'C');
+        $pdf->Rect(140, 35, 55, 10); $pdf->Line(140, 38, 195, 38);
+        $pdf->Line(158.3, 35, 158.3, 45); $pdf->Line(176.6, 35, 176.6, 45);
+        $pdf->SetXY(140, 31); $pdf->SetFont('Arial', '', 7); $pdf->Cell(55, 4, 'Fecha de pago', 0, 0, 'L');
+        $pdf->SetFont('Arial', '', 5);
+        foreach (['DIA', 'MES', $t('AÑO')] as $k => $et) { $pdf->SetXY(140 + $k * 18.33, 35); $pdf->Cell(18.33, 3, $et, 0, 0, 'C'); }
+        $pdf->SetFont('Arial', '', 9);
+        $fp = strtotime($r['recibo_fecha']);
+        foreach ([date('d', $fp), date('m', $fp), date('Y', $fp)] as $k => $v) { $pdf->SetXY(140 + $k * 18.33, 38); $pdf->Cell(18.33, 7, $v, 0, 0, 'C'); }
+
+        /* Datos: por, de quién, en letras, forma de pago. */
+        $pdf->Rect(10, 51, 190, 37);
+        foreach ([60, 67, 74, 81] as $yy) { $pdf->Line(10, $yy, 200, $yy); }
+        $pdf->SetXY(15, 52); $pdf->SetFont('Arial', 'B', 11); $pdf->Cell(25, 8, 'POR', 0, 0, 'L');
+        $pdf->SetXY(46, 52); $pdf->Cell(40, 8, $din($r['recibo_total']), 0, 0, 'L');
+        if ($anulado) {
+            $pdf->SetTextColor(185, 28, 28); $pdf->SetDrawColor(185, 28, 28); $pdf->SetLineWidth(0.6);
+            $pdf->Rect(150, 52.5, 45, 7); $pdf->SetXY(150, 52.5); $pdf->Cell(45, 7, 'ANULADO', 0, 0, 'C');
+            $pdf->SetTextColor(0); $pdf->SetDrawColor(0); $pdf->SetLineWidth(0.1);
+        }
+        $de = $r['nadador']
+            ? trim(preg_replace('/\s+/u', ' ', $r['nadador'])) . ($r['nadador_identificacion'] ? ' · ' . $r['nadador_identificacion'] : '')
+              . ($dest['quien'] === 'representante' ? ' (repr. ' . $dest['nombre'] . ')' : '')
+            : $dest['nombre'];
+        $filas = [
+            [61, 'Recibí de:',       $de],
+            [68, 'La cantidad de:',  self::montoEnLetras((float)$r['recibo_total'])],
+            [75, 'Forma de pago:',   (NATACION_FORMAS_PAGO[$r['recibo_forma']] ?? $r['recibo_forma']) . ($r['recibo_referencia'] ? ' · Ref. ' . $r['recibo_referencia'] : '')],
+            [82, 'Observación:',     (string)$r['recibo_observacion']],
+        ];
+        foreach ($filas as [$yy, $et, $val]) {
+            $pdf->SetXY(15, $yy); $pdf->SetFont('Arial', 'B', 10); $pdf->Cell(30, 5, $t($et), 0, 0, 'L');
+            $pdf->SetXY(46, $yy); $pdf->SetFont('Arial', '', 9.5);
+            $pdf->Cell(150, 5, $corta($pdf, $t($val !== '' ? $val : '—'), 150), 0, 0, 'L');
+        }
+
+        /* Conceptos */
+        $y = 91;
+        $pdf->SetFillColor(240, 240, 240);
+        $pdf->SetXY(10, $y); $pdf->SetFont('Arial', 'B', 9);
+        $pdf->Cell(140, 6, 'POR CONCEPTO DE', 1, 0, 'L', true); $pdf->Cell(15, 6, 'CANT.', 1, 0, 'C', true); $pdf->Cell(35, 6, 'VALOR', 1, 0, 'R', true);
+        $y += 6;
+        $pdf->SetFont('Arial', '', 9);
+        foreach (array_slice($lineas, 0, $maxL) as $l) {
+            $pdf->SetXY(10, $y);
+            $pdf->Cell(140, 6, $corta($pdf, ' ' . $t($l['pago_descripcion']), 138), 'LR', 0, 'L');
+            $pdf->Cell(15, 6, (string)(int)$l['pago_cantidad'], 'LR', 0, 'C');
+            $pdf->Cell(35, 6, $din($l['pago_valor']) . ' ', 'LR', 0, 'R');
+            $y += 6;
+        }
+        if (count($lineas) > $maxL) {
+            $resto = array_slice($lineas, $maxL);
+            $pdf->SetXY(10, $y);
+            $pdf->Cell(140, 6, $t(' … y ' . count($resto) . ' conceptos más'), 'LR', 0, 'L');
+            $pdf->Cell(15, 6, '', 'LR'); $pdf->Cell(35, 6, $din(array_sum(array_column($resto, 'pago_valor'))) . ' ', 'LR', 0, 'R');
+            $y += 6;
+        }
+        $pdf->SetXY(10, $y); $pdf->SetFont('Arial', 'B', 11);
+        $pdf->Cell(155, 8, 'TOTAL ', 1, 0, 'R'); $pdf->Cell(35, 8, $din($r['recibo_total']) . ' ', 1, 0, 'R');
+        $y += 10;
+
+        /* Pie: quién atendió a la izquierda, QR a la derecha. */
+        $pdf->SetFont('Arial', '', 8);
+        $pdf->SetXY(15, $y + 4);  $pdf->Cell(100, 5, $t('Atendido por: ' . ($r['cajero'] ?: '—')), 0, 0, 'L');
+        $pdf->SetXY(15, $y + 9);  $pdf->Cell(100, 5, $t('Registrado: ' . date('d/m/Y H:i', strtotime($r['recibo_creado']))), 0, 0, 'L');
+        if ($anulado) {
+            $pdf->SetTextColor(185, 28, 28);
+            $pdf->SetXY(15, $y + 14); $pdf->Cell(110, 5, $corta($pdf, $t('Anulado el ' . date('d/m/Y H:i', strtotime((string)$r['recibo_anulado_fecha'])) . ': ' . $r['recibo_anulado_motivo']), 110), 0, 0, 'L');
+            $pdf->SetTextColor(0);
+        }
+        $tmp = '';
+        try {
+            $qr = (new \barcode_generator())->render_image('qr',
+                      'Recibo Natacion ' . $numero . "\nUSD " . number_format((float)$r['recibo_total'], 2)
+                      . "\n" . date('d/m/Y', $fp) . "\n" . $r['piscina_nombre'] . ($anulado ? "\nANULADO" : ''),
+                      ['sx' => 4, 'sy' => 4, 'p' => -12]);
+            $lienzo = imagecreatetruecolor(imagesx($qr), imagesy($qr));
+            imagefill($lienzo, 0, 0, imagecolorallocate($lienzo, 255, 255, 255));
+            imagecopy($lienzo, $qr, 0, 0, 0, 0, imagesx($qr), imagesy($qr));
+            imagedestroy($qr);
+            $tmp = (string)tempnam(sys_get_temp_dir(), 'qrnt');
+            imagejpeg($lienzo, $tmp, 95);
+            imagedestroy($lienzo);
+            $pdf->Image($tmp, 168, $y, 27, 27, 'JPG');   /* JPEG: sin zlib en el hosting (ver Arena) */
+        } catch (\Throwable $e) {
+            error_log('[DS pdf] recibo natación ' . $numero . ' sin QR: ' . $e->getMessage());
+        }
+        if ($tmp !== '') { @unlink($tmp); }
+
+        $pdf->SetXY(10, $y + 28); $pdf->SetFont('Arial', '', 6);
+        $pdf->Cell(190, 2.4, $t('Emitido el ' . date('d/m/Y H:i') . ' · Este recibo no reemplaza al comprobante electrónico del SRI.'), 0, 0, 'C');
+
+        return $pdf->Output('S');
+    }
+
+    /** Quién puede enviar un recibo: quien cobra o quien lleva los ingresos. */
+    public static function puedeEnviarRecibo(): bool
+    {
+        return puede_crear('cobroForm') || puede_editar('ingresoList');
+    }
+
+    /**
+     * Envía el recibo en PDF por correo. Puerta AJAX: «enviarReciboCorreo».
+     * Como en Arena: mail() del servidor, todo en UTF-8 (RFC 2047). Queda
+     * en la auditoría a qué correo se envió (LOPDP: trazabilidad).
+     */
+    public function enviarReciboCorreo(): string
+    {
+        if (!self::puedeEnviarRecibo()) return $this->sinPermiso('enviar recibos');
+
+        $r = $this->recibo($this->entero('recibo_id'));
+        if (!$r) return $this->error('Recibo no encontrado', 'El recibo no existe o no pertenece a sus sedes.');
+        if ($r['recibo_estado'] === 'A') return $this->error('Recibo anulado', 'Un recibo anulado no se envía.');
+
+        $correo = trim((string)($_POST['correo'] ?? ''));
+        if (mb_strlen($correo) > 120 || !filter_var($correo, FILTER_VALIDATE_EMAIL) || preg_match('/[\r\n,;]/', $correo)) {
+            return $this->error('Correo no válido', 'Revise la dirección de correo del destinatario.');
+        }
+        $nota = trim(mb_substr((string)($_POST['nota'] ?? ''), 0, 500));
+
+        $numero = self::numeroRecibo($r['recibo_numero']);
+        $dest   = self::destinatarioRecibo($r);
+        $sede   = (int)$r['piscina_sedeid'];
+        $org    = ds_nombre_organizacion($sede);
+        $desde  = ds_email_organizacion($sede) ?: (string)ini_get('sendmail_from');
+        $enc    = static fn (string $s): string => '=?UTF-8?B?' . base64_encode($s) . '?=';
+        $lineas = $this->lineasRecibo((int)$r['recibo_id']);
+
+        $detalle = '';
+        foreach ($lineas as $l) { $detalle .= '  · ' . $l['pago_descripcion'] . ': USD ' . number_format((float)$l['pago_valor'], 2) . "\r\n"; }
+        $cuerpo = 'Estimado/a ' . $dest['nombre'] . ",\r\n\r\n"
+                . 'Adjunto encontrará el recibo Nº ' . $numero . ' de ' . $org . ' (Natación · ' . $r['piscina_nombre'] . ")"
+                . ($r['nadador'] && $dest['quien'] === 'representante' ? ', por los pagos de ' . trim(preg_replace('/\s+/u', ' ', $r['nadador'])) : '') . ":\r\n\r\n"
+                . $detalle
+                . '  Total pagado: USD ' . number_format((float)$r['recibo_total'], 2) . "\r\n"
+                . '  Fecha: ' . date('d/m/Y', strtotime($r['recibo_fecha'])) . "\r\n"
+                . ($nota !== '' ? "\r\n" . $nota . "\r\n" : '')
+                . "\r\nGracias por su preferencia.\r\n" . $org . "\r\n";
+
+        $limite = 'nt' . bin2hex(random_bytes(12));
+        $archivo = 'Recibo-Natacion-' . $numero . '.pdf';
+        $cabeceras = 'From: ' . $enc($org) . ' <' . $desde . ">\r\n"
+                   . "MIME-Version: 1.0\r\n"
+                   . 'Content-Type: multipart/mixed; boundary="' . $limite . '"';
+        $mensaje = "--$limite\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                 . chunk_split(base64_encode($cuerpo)) . "\r\n"
+                 . "--$limite\r\nContent-Type: application/pdf; name=\"$archivo\"\r\nContent-Transfer-Encoding: base64\r\n"
+                 . "Content-Disposition: attachment; filename=\"$archivo\"\r\n\r\n"
+                 . chunk_split(base64_encode($this->reciboPdf($r, $lineas))) . "\r\n"
+                 . "--$limite--";
+
+        /* Sin servidor de correo, mail() avisa con un warning: que no se cuele en el JSON. */
+        $enviado = @mail($correo, $enc('Recibo Nº ' . $numero . ' · ' . $org), $mensaje, $cabeceras);
+
+        $con = $this->con();
+        if ($con) {
+            try { $this->auditar($con, 'recibo', (int)$r['recibo_id'], 'enviar', null, ['correo' => $correo, 'enviado' => $enviado], 'Recibo por correo'); }
+            catch (\Throwable $e) { $this->registrarError('Auditoría del envío del recibo', $e); }
+        }
+
+        return $enviado
+            ? $this->alerta('simple', 'Recibo enviado', 'Se envió el recibo Nº ' . $numero . ' a ' . $correo . '.')
+            : $this->error('No se pudo enviar el correo',
+                'El servidor de correo no respondió. Descargue el PDF o envíelo por WhatsApp, o inténtelo más tarde.');
     }
 
     public function recibosNadador(int $nadadorId, int $limite = 30): array

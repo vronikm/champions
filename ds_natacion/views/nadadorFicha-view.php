@@ -29,6 +29,8 @@ $inscritosEn   = array_map('intval', array_column(array_filter($inscripciones, s
 $cursosDisp    = array_values(array_filter($cursosDisp, static fn ($c) => !in_array((int)$c['curso_id'], $inscritosEn, true)));
 $tarifasMen    = $insCaja->tarifas((int)$n['nadador_piscinaid'], 'MEN');
 $saldoTotal    = round(array_sum(array_column($cuenta, 'saldo')), 2);
+/* Autorizaciones LOPDP de la inscripción online (migración 110). */
+$autorizaciones = (new \natacion\controllers\inscripcionController())->autorizaciones($id);
 
 $puedeInscribir = puede_editar('cursoList') && $n['nadador_estado'] === 'A';
 $puedePlan      = puede_editar('nadadorList') && $n['nadador_estado'] === 'A';
@@ -78,6 +80,15 @@ require __DIR__ . '/inc/layout-top.php';
             <?php endif; ?>
             <?php if ($n['nadador_emergencia_nombre']): ?>
                 <div><dt>Emergencia</dt><dd><?php echo $h($n['nadador_emergencia_nombre']); ?> <?php echo $h($n['nadador_emergencia_telefono'] ?: ''); ?></dd></div>
+            <?php endif; ?>
+            <?php if ($autorizaciones): $primera = min(array_column($autorizaciones, 'consent_fecha')); ?>
+                <div><dt>Inscripción online · LOPDP</dt>
+                    <dd><span class="nt-sub mb-1"><?php echo $h(date('d/m/Y H:i', strtotime($primera))); ?></span>
+                        <?php foreach (['DATOS' => 'Datos', 'SALUD' => 'Salud', 'IMAGEN' => 'Imagen'] as $tipo => $texto): if (!isset($autorizaciones[$tipo])) continue; $si = $autorizaciones[$tipo]['consent_otorgado'] === 'S'; ?>
+                            <span class="badge rounded-pill <?php echo $si ? 'text-bg-success' : 'text-bg-warning'; ?>" title="<?php echo $si ? 'Autorizado' : 'No autorizado'; ?>">
+                                <i class="fas <?php echo $si ? 'fa-check' : 'fa-ban'; ?> me-1" aria-hidden="true"></i><?php echo $texto; ?><span class="visually-hidden"><?php echo $si ? ' autorizado' : ' no autorizado'; ?></span></span>
+                        <?php endforeach; ?>
+                    </dd></div>
             <?php endif; ?>
         </dl>
     </div>

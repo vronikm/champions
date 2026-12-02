@@ -160,6 +160,45 @@ class TokenHelper
         return hash('sha256', 'ds-inscripcion-adulto|' . TOKEN_SECRET);
     }
 
+    /*----------  Enlace de inscripción de Natación (migración 110)  ----------*/
+
+    /**
+     * Token de ds_form/natacion.php: {"p": piscina, "exp": unix}, firmado con
+     * su propia llave derivada. Lo genera ds_natacion
+     * (inscripcionController::urlFormulario) con la misma derivación: un
+     * enlace de Fútbol no abre éste ni al revés.
+     */
+    public static function validarNatacion(string $token): ?array
+    {
+        $parts = explode('.', $token);
+        if (count($parts) !== 2) {
+            return null;
+        }
+
+        [$payloadB64, $signatureB64] = $parts;
+
+        $esperada = hash_hmac('sha256', $payloadB64, self::llaveNatacion());
+        if (!hash_equals($esperada, self::base64urlDecode($signatureB64))) {
+            return null;
+        }
+
+        $payload = json_decode(self::base64urlDecode($payloadB64), true);
+        if (!is_array($payload) || !isset($payload['p'], $payload['exp']) || (int)$payload['p'] <= 0) {
+            return null;
+        }
+
+        return [
+            'piscina_id' => (int)$payload['p'],
+            'exp'        => (int)$payload['exp'],
+            'expirado'   => time() > (int)$payload['exp'],
+        ];
+    }
+
+    private static function llaveNatacion(): string
+    {
+        return hash('sha256', 'ds-inscripcion-natacion|' . TOKEN_SECRET);
+    }
+
     private static function llaveAutorizacion(): string
     {
         return hash('sha256', 'ds-autorizacion-lopdp|' . TOKEN_SECRET);

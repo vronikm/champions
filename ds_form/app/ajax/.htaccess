@@ -7,8 +7,9 @@
     Require all denied
 </FilesMatch>
 
-# Endpoints del formulario público: menores (registroAjax) y alumnos
-# adultos (registroAdultoAjax, migración 086)
-<FilesMatch "^(registroAjax|registroAdultoAjax)\.php$">
+# Endpoints del formulario público: menores (registroAjax), alumnos
+# adultos (registroAdultoAjax, migración 086) y Natación
+# (registroNatacionAjax, migración 110)
+<FilesMatch "^(registroAjax|registroAdultoAjax|registroNatacionAjax)\.php$">
     Require all granted
 </FilesMatch>

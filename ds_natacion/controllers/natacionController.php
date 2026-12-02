@@ -558,12 +558,26 @@ class natacionController
         return $this->filas(
             "SELECT r.*,
                     (SELECT COUNT(*) FROM dsn_nadador n WHERE n.nadador_representanteid = r.representante_id AND n.nadador_estado = 'A') AS nadadores,
-                    (SELECT GROUP_CONCAT(CONCAT(n.nadador_primernombre, ' ', n.nadador_apellidopaterno) ORDER BY n.nadador_primernombre SEPARATOR ', ')
-                       FROM dsn_nadador n WHERE n.nadador_representanteid = r.representante_id AND n.nadador_estado = 'A') AS nombres_nadadores
+                    /* «id:nombre» separados por «||», sólo de las sedes del usuario,
+                       para enlazar cada uno a su ficha (ver listaNadadores). */
+                    (SELECT GROUP_CONCAT(CONCAT(n.nadador_id, ':', n.nadador_primernombre, ' ', n.nadador_apellidopaterno) ORDER BY n.nadador_primernombre SEPARATOR '||')
+                       FROM dsn_nadador n WHERE n.nadador_representanteid = r.representante_id AND n.nadador_estado = 'A'
+                        AND " . $this->sqlPiscina('n.nadador_piscinaid') . ") AS lista_nadadores
                FROM dsn_representante r
               WHERE " . $this->sqlRepresentanteVisible('r') . "
               ORDER BY r.representante_estado = 'A' DESC, r.representante_apellidos, r.representante_nombres"
         );
+    }
+
+    /** «12:Ana Pérez||15:Luis Pérez» → [12 => 'Ana Pérez', 15 => 'Luis Pérez']. */
+    public static function listaNadadores(?string $lista): array
+    {
+        $salida = [];
+        foreach (array_filter(explode('||', (string)$lista)) as $par) {
+            [$nid, $nombre] = array_pad(explode(':', $par, 2), 2, '');
+            if ((int)$nid > 0) $salida[(int)$nid] = $nombre;
+        }
+        return $salida;
     }
 
     public function representante(int $id): ?array
@@ -620,19 +634,37 @@ class natacionController
      */
     public function consultarRepresentante(): string
     {
-        if (!puede_crear('nadadorList') && !puede_editar('nadadorList') && !puede_crear('representanteList')) {
+        if (!puede_crear('nadadorList') && !puede_editar('nadadorList') && !puede_crear('representanteList') && !puede_editar('representanteList')) {
             return $this->json(['ok' => false]);
         }
         $ident = strtoupper($this->texto('identificacion', 20));
-        if (!preg_match('/^[A-Z0-9-]{5,20}$/', $ident)) {
-            return $this->json(['ok' => true, 'origen' => '']);
+
+        /* Con el tipo (ficha del representante, 2026-12-02) se dice también si
+           la identificación es válida, con la misma regla que al guardar
+           (cédula con su dígito verificador), para avisar antes de escribir
+           el resto. Sin el tipo (ficha del nadador) responde como siempre. */
+        $tipo = (string)($_POST['tipo'] ?? '');
+        $validez = [];
+        if (in_array($tipo, ['CED', 'PAS'], true)) {
+            $motivo = $this->motivoIdentificacion($tipo, $ident);
+            $validez = ['valida' => $motivo === '', 'motivo' => $motivo];
+            if ($motivo !== '') {
+                return $this->json(['ok' => true, 'origen' => ''] + $validez);
+            }
         }
+        if (!preg_match('/^[A-Z0-9-]{5,20}$/', $ident)) {
+            return $this->json(['ok' => true, 'origen' => ''] + $validez);
+        }
+        /* Al editar, el propio representante no cuenta como «ya registrado». */
+        $excluir = $this->entero('representante_id');
 
         $r = $this->fila(
             "SELECT representante_id, representante_tipoidentificacion, representante_identificacion, representante_nombres,
-                    representante_apellidos, representante_parentesco, representante_celular, representante_correo, representante_direccion
-               FROM dsn_representante WHERE representante_identificacion = :i",
-            [':i' => $ident]
+                    representante_apellidos, representante_parentesco, representante_celular, representante_correo, representante_direccion,
+                    representante_estado,
+                    (SELECT COUNT(*) FROM dsn_nadador n WHERE n.nadador_representanteid = representante_id AND n.nadador_estado = 'A') AS nadadores
+               FROM dsn_representante WHERE representante_identificacion = :i AND representante_id <> :x",
+            [':i' => $ident, ':x' => $excluir]
         );
         if ($r) {
             return $this->json(['ok' => true, 'origen' => 'natacion', 'datos' => [
@@ -640,7 +672,8 @@ class natacionController
                 'nombres' => $r['representante_nombres'], 'apellidos' => $r['representante_apellidos'],
                 'parentesco' => (string)$r['representante_parentesco'], 'celular' => (string)$r['representante_celular'],
                 'correo' => (string)$r['representante_correo'], 'direccion' => (string)$r['representante_direccion'],
-            ]]);
+                'activo' => $r['representante_estado'] === 'A', 'nadadores' => (int)$r['nadadores'],
+            ]] + $validez);
         }
 
         if (usuario_tiene_modulo('basketball')) {
@@ -660,11 +693,11 @@ class natacionController
                     'apellidos' => trim($f['repre_apellidopaterno'] . ' ' . $f['repre_apellidomaterno']),
                     'parentesco' => (string)$f['parentesco'], 'celular' => (string)$f['repre_celular'],
                     'correo' => (string)$f['repre_correo'], 'direccion' => (string)$f['repre_direccion'],
-                ]]);
+                ]] + $validez);
             }
         }
 
-        return $this->json(['ok' => true, 'origen' => '']);
+        return $this->json(['ok' => true, 'origen' => ''] + $validez);
     }
 
     /**
@@ -685,7 +718,13 @@ class natacionController
 
         if ($actual) {
             $id = (int)$actual['representante_id'];
-            if (puede_editar('representanteList')) {
+            /* Sin cambios (p. ej. el nadador se creó desde la ficha del
+               representante, que llega ya puesto): no se toca ni se audita. */
+            $igual = $actual['representante_estado'] === 'A';
+            foreach ([':n' => 'nombres', ':a' => 'apellidos', ':p' => 'parentesco', ':c' => 'celular', ':co' => 'correo', ':d' => 'direccion'] as $k => $campo) {
+                $igual = $igual && (string)$actual['representante_' . $campo] === (string)$d[$k];
+            }
+            if (!$igual && puede_editar('representanteList')) {
                 $this->ejecutar($con,
                     "UPDATE dsn_representante SET representante_nombres = :n, representante_apellidos = :a, representante_parentesco = :p,
                             representante_celular = :c, representante_correo = :co, representante_direccion = :d, representante_estado = 'A'
@@ -716,6 +755,18 @@ class natacionController
         if ($motivo !== '') return $this->error('Revise los datos', $motivo);
         $estado = ($_POST['representante_estado'] ?? 'A') === 'I' ? 'I' : 'A';
 
+        /* La identificación de otro representante: se dice quién es, en vez
+           del error genérico de la base (la pantalla ya lo avisa al escribirla,
+           pero la regla vale aquí). */
+        $otro = $this->fila(
+            "SELECT representante_id, CONCAT(representante_nombres, ' ', representante_apellidos) AS nombre
+               FROM dsn_representante WHERE representante_identificacion = :i AND representante_id <> :x",
+            [':i' => $r['identificacion'], ':x' => $id]);
+        if ($otro) {
+            return $this->error('Ya está registrado', 'La identificación ' . $r['identificacion'] . ' ya es de ' . $otro['nombre']
+                . '. Ábralo desde Representantes en lugar de crearlo de nuevo.');
+        }
+
         $antes = null;
         if ($id > 0) {
             $antes = $this->representante($id);
@@ -745,7 +796,13 @@ class natacionController
                             representante_apellidos, representante_parentesco, representante_celular, representante_correo,
                             representante_direccion, representante_estado)
                      VALUES (:t, :i, :n, :a, :p, :c, :co, :d, :e)", $d);
-                $this->auditar($con, 'representante', (int)$con->lastInsertId(), 'crear', null, $d);
+                $nuevo = (int)$con->lastInsertId();
+                $this->auditar($con, 'representante', $nuevo, 'crear', null, $d);
+                /* Como en Fútbol: primero el representante, luego su nadador. */
+                if (puede_crear('nadadorList')) {
+                    return $this->alerta('redireccionar', 'Representante registrado',
+                        'Ahora registre al nadador que representa.', 'success', APP_URL . 'nadadorForm/?representante=' . $nuevo);
+                }
             }
             return $this->alerta('redireccionar', 'Representante guardado', 'Los datos del representante se guardaron.', 'success', APP_URL . 'representanteList/');
         }, 'No se guardó el representante', 'Revise los datos: la identificación puede estar ya registrada.');

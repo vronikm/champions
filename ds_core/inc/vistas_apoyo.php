@@ -126,6 +126,7 @@ return [
         'instructorForm'    => ['instructorList'],
         'piscinaForm'       => ['piscinaList'],
         'reciboVer'         => ['ingresoList', 'cobroForm'],
+        'reciboPdf'         => ['reciboVer'],   /* el PDF del recibo: quien ve el recibo */
         'egresoForm'        => ['egresoList'],
     ],
 ];

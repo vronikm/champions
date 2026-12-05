@@ -55,6 +55,18 @@
 			header('Content-Type: application/json; charset=utf-8');
 			echo json_encode($insAlumno->horarioDias($_POST['horarioid']), JSON_UNESCAPED_UNICODE);
 		}
+
+		/* Los horarios de una sede, en JSON: alta y edición del alumno
+		   recargan el desplegable al cambiar de sede (alumno-form.js).
+		   «actual» (el horario del alumno que se edita) sólo cuenta si de
+		   verdad es suyo: no sirve para consultar un horario cualquiera. */
+		if ($_POST['modulo_alumno'] == "cargarHorariosSede") {
+			$actual = (int)($_POST['actual'] ?? 0);
+			$alumno = (int)($_POST['alumno_id'] ?? 0);
+			if ($actual > 0 && !$insAlumno->horarioEsDelAlumno($actual, $alumno)) { $actual = 0; }
+			header('Content-Type: application/json; charset=utf-8');
+			echo json_encode(['horarios' => $insAlumno->horariosDeSede($_POST['sedeid'] ?? 0, $actual)], JSON_UNESCAPED_UNICODE);
+		}
 		
 	}else{
 		session_destroy();

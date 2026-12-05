@@ -681,6 +681,18 @@
 .ds-editar .select2-container .select2-selection--single { height: calc(1.5em + .75rem + 2px); }
 .ds-editar .select2-container .select2-selection--single .select2-selection__rendered { line-height: calc(1.5em + .75rem); padding-left: .75rem; }
 .ds-editar .select2-container .select2-selection--single .select2-selection__arrow { height: 100%; }
+/* Cada horario de la lista en dos líneas —nombre y franjas— (alumno-form.js,
+   plantillaHorario): «Nombre | 15:00:00 - 16:00:00» se cortaba en el teléfono.
+   Mientras se cargan los de otra sede el campo se ve apagado. */
+.ds-horario-op { display: flex; flex-direction: column; gap: .1rem; line-height: 1.25; }
+.ds-horario-op__nombre { font-weight: 600; }
+.ds-horario-op__franjas { font-size: .875em; color: var(--bs-secondary-color); font-variant-numeric: tabular-nums; }
+.select2-results__option--highlighted .ds-horario-op__franjas { color: inherit; }
+.ds-horario-op__aviso { align-self: flex-start; font-size: .75em; padding: 0 .4em; border-radius: var(--bs-border-radius-pill); background: var(--bs-warning-bg-subtle); color: var(--bs-warning-text-emphasis); }
+.select2-results__options .select2-results__option { padding-top: .5rem; padding-bottom: .5rem; }
+.ds-editar .select2-container--disabled .select2-selection--single { opacity: .6; cursor: progress; }
+.ds-editar .select2-container .select2-selection__rendered { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#horario_ayuda { min-height: 1.5em; }
 
 /* La barra de guardar se queda pegada al pie de la pantalla mientras se
    recorre el formulario. */
@@ -706,6 +718,11 @@
     .ds-editar__barra .btn-success { flex: 1 1 auto; }      /* guardar ocupa lo que deja cancelar */
     .ds-editar .form-control,
     .ds-editar .form-select { min-height: 2.75rem; }
+    /* El buscador de horarios, tan alto como los demás campos al dedo. */
+    .ds-editar .select2-container .select2-selection--single { height: 2.75rem; }
+    .ds-editar .select2-container .select2-selection--single .select2-selection__rendered { line-height: 2.75rem; }
+    .select2-results__options .select2-results__option { padding-top: .65rem; padding-bottom: .65rem; }
+    .select2-results > .select2-results__options { max-height: 60vh; }
     .ds-opcion { min-height: 2.75rem; }
 }
 

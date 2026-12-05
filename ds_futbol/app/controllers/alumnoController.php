@@ -78,6 +78,22 @@
 				return json_encode($alerta);
 		    }
 
+			# Sede y horario, antes de guardar nada #
+			/* La sede, una activa de las que ve la sesión (las que ofrece el
+			   desplegable); el horario, uno activo de esa sede. La pantalla ya
+			   recarga los horarios al cambiar de sede, pero aquí se comprueba
+			   igual: sin esto se podía inscribir en una sede con el horario de
+			   otra. */
+			$sedeAlta = (int)$alumno_sedeid;
+			$sedeOk = $sedeAlta > 0 && sede_en_la_sesion($sedeAlta)
+				&& $this->ejecutarConsulta("SELECT COUNT(*) FROM general_sede WHERE sede_id = :s AND " . sql_sede_activa('sede_id'), [':s' => $sedeAlta])->fetchColumn() > 0;
+			if (!$sedeOk) {
+				return json_encode(["tipo"=>"simple", "titulo"=>"Revise la sede", "texto"=>"Elija una de las sedes de la lista.", "icono"=>"error"]);
+			}
+			if (!$this->horarioValeParaSede($_POST['horarioid'] ?? 0, $sedeAlta)) {
+				return json_encode(["tipo"=>"simple", "titulo"=>"Revise el horario", "texto"=>"El horario elegido no es de la sede. Vuelva a elegirlo.", "icono"=>"error"]);
+			}
+
 		    # Directorio de imagenes #
     		$img_dir="../views/imagenes/fotos/alumno/";
 			$codigo=rand(0,100);
@@ -1086,7 +1102,14 @@
 				if($this->verificarDatos("[a-zA-ZáéíóúÁÉÍÓÚñÑ]{3,40}",$alumno_primernombre)){
 					 throw new Exception("El campo nombre no coincide con el formato solicitado.");
 				}
-				
+
+				# El horario, de la sede elegida (o el que ya tenía) #
+				$horariosActuales = $this->ejecutarConsulta("SELECT asignahorario_horarioid FROM asistencia_asignahorario WHERE asignahorario_alumnoid = :a",
+					[':a' => (int)$alumnoid])->fetchAll(\PDO::FETCH_COLUMN);
+				if (!$this->horarioValeParaSede($_POST['horarioid'] ?? 0, $alumno_sedeid, $horariosActuales)) {
+					throw new Exception("El horario elegido no es de la sede. Vuelva a elegirlo.");
+				}
+
 				$alumno_datos_reg=[
 					["campo_nombre"=>"alumno_sedeid","campo_marcador"=>":Sedeid","campo_valor"=>$alumno_sedeid],
 					["campo_nombre"=>"alumno_posicionid","campo_marcador"=>":Posicionid","campo_valor"=>$alumno_posicionid],
@@ -2188,65 +2211,81 @@
 			return $horario;
 		}
 
-		public function listarhorariosProfile($horarioid = null, $sedeid = null){
-			$option="";
+		/*----------  Los horarios de una sede  ----------
+		| Los activos de la sede, UNO por horario (si sus días usan franjas
+		| distintas van juntas: «15:30 - 16:30, 16:00 - 17:00»), ordenados por
+		| la hora en que empiezan. $actual —el que ya tiene el alumno— entra
+		| siempre, aunque esté inactivo o sea de otra sede: si faltaba, el
+		| desplegable abría vacío y al guardar se le quitaba sin avisar.
+		| Una sede que la sesión no ve no da ninguno.
+		|
+		| Lo usan los desplegables de alta y edición, alumnoAjax
+		| (cargarHorariosSede, al cambiar de sede) y las validaciones de
+		| registrar y actualizar. Antes la lista sacaba una opción por cada hora
+		| del catálogo usada en los días, y Iniciación 1 (horas 1 y 16, las dos
+		| 15:00 - 16:00) salía repetida.
+		|
+		| Devuelve [['id', 'nombre', 'franjas', 'aviso']], texto sin escapar;
+		| aviso: '' | 'inactivo' | 'de otra sede'.
+		*/
+		public function horariosDeSede($sedeid, $actual = 0): array {
+			$sedeid = (int)$sedeid;
+			$actual = (int)$actual;
+			if ($sedeid > 0 && !sede_en_la_sesion($sedeid)) { $sedeid = 0; }
+			if ($sedeid <= 0 && $actual <= 0) { return []; }
 
-			/* Una opción por horario. Antes salía una por cada hora del
-			   catálogo que usaban sus días, y un horario con dos horas iguales
-			   (Iniciación 1: hora 1 y hora 16, las dos 15:00 - 16:00) se veía
-			   repetido. Si los días tienen franjas distintas van juntas. */
-			$consulta_datos="SELECT AH.horario_id, CONCAT(AH.horario_detalle, ' | ', HORA.franjas) AS HORARIO
-								FROM asistencia_horario AH
-									INNER JOIN(
-										SELECT D.detalle_horarioid,
-											GROUP_CONCAT(DISTINCT CONCAT(H.hora_inicio, ' - ', H.hora_fin)
-												ORDER BY CONCAT(H.hora_inicio, ' - ', H.hora_fin) SEPARATOR ', ') AS franjas
-										FROM asistencia_horario_detalle D
-										INNER JOIN asistencia_hora H on H.hora_id = D.detalle_horaid
-										GROUP BY D.detalle_horarioid
-									)HORA ON HORA.detalle_horarioid = AH.horario_id
+			$filas = $this->ejecutarConsulta("SELECT AH.horario_id, AH.horario_detalle, AH.horario_estado, AH.horario_sedeid, HORA.franjas
+					FROM asistencia_horario AH
+					INNER JOIN (
+						SELECT D.detalle_horarioid, MIN(H.hora_inicio) AS empieza,
+						       GROUP_CONCAT(DISTINCT CONCAT(TIME_FORMAT(H.hora_inicio, '%H:%i'), ' - ', TIME_FORMAT(H.hora_fin, '%H:%i'))
+						                    ORDER BY CONCAT(TIME_FORMAT(H.hora_inicio, '%H:%i'), ' - ', TIME_FORMAT(H.hora_fin, '%H:%i')) SEPARATOR ', ') AS franjas
+						  FROM asistencia_horario_detalle D
+						  INNER JOIN asistencia_hora H ON H.hora_id = D.detalle_horaid
+						 GROUP BY D.detalle_horarioid
+					) HORA ON HORA.detalle_horarioid = AH.horario_id
+					WHERE (AH.horario_estado = 'A' AND AH.horario_sedeid = :sede)
+					   OR AH.horario_id = :actual
+					ORDER BY HORA.empieza, AH.horario_detalle", [':sede' => $sedeid, ':actual' => $actual])->fetchAll();
 
-								WHERE (AH.horario_estado = 'A' AND AH.horario_sedeid = :sede)
-								   OR AH.horario_id = :actual";
-			/* El horario que ya tiene el alumno entra siempre, aunque esté
-			   inactivo o sea de otra sede: si faltaba, el desplegable abría en
-			   «Seleccione» y al guardar se le quitaba el horario sin avisar. */
-			$datos = $this->ejecutarConsulta($consulta_datos, [':sede' => (int)$sedeid, ':actual' => (int)$horarioid]);
-			$datos = $datos->fetchAll();
-			foreach($datos as $rows){
-				if($horarioid == $rows['horario_id']){
-					$option.='<option value='.$rows['horario_id'].' selected="selected">'.$rows['HORARIO'].'</option>';
-				}else{
-					$option.='<option value='.$rows['horario_id'].'>'.$rows['HORARIO'].'</option>';
-				}					
+			$texto = static fn($v) => html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+			$horarios = [];
+			foreach ($filas as $f) {
+				$aviso = '';
+				if ($f['horario_estado'] !== 'A')                   { $aviso = 'inactivo'; }
+				elseif ((int)$f['horario_sedeid'] !== $sedeid)      { $aviso = 'de otra sede'; }
+				$horarios[] = ['id' => (int)$f['horario_id'], 'nombre' => $texto($f['horario_detalle']),
+				               'franjas' => (string)$f['franjas'], 'aviso' => $aviso];
 			}
-			return $option;
+			return $horarios;
 		}
 
-		public function listarhorarios(){
-			$option="";
+		/* ¿Vale $horarioid para un alumno de la sede $sedeid? Vacío vale (sin
+		   horario). $actuales: los que ya tiene el alumno, que se conservan
+		   aunque hoy estén inactivos o sean de otra sede. */
+		public function horarioValeParaSede($horarioid, $sedeid, array $actuales = []): bool {
+			$horarioid = (int)$horarioid;
+			if ($horarioid <= 0 || in_array($horarioid, array_map('intval', $actuales), true)) { return true; }
+			return in_array($horarioid, array_column($this->horariosDeSede($sedeid), 'id'), true);
+		}
 
-			/* Una opción por horario. Antes salía una por cada hora del
-			   catálogo que usaban sus días, y un horario con dos horas iguales
-			   (Iniciación 1: hora 1 y hora 16, las dos 15:00 - 16:00) se veía
-			   repetido. Si los días tienen franjas distintas van juntas. */
-			$consulta_datos="SELECT AH.horario_id, CONCAT(AH.horario_detalle, ' | ', HORA.franjas) AS HORARIO
-								FROM asistencia_horario AH
-									INNER JOIN(
-										SELECT D.detalle_horarioid,
-											GROUP_CONCAT(DISTINCT CONCAT(H.hora_inicio, ' - ', H.hora_fin)
-												ORDER BY CONCAT(H.hora_inicio, ' - ', H.hora_fin) SEPARATOR ', ') AS franjas
-										FROM asistencia_horario_detalle D
-										INNER JOIN asistencia_hora H on H.hora_id = D.detalle_horaid
-										GROUP BY D.detalle_horarioid
-									)HORA ON HORA.detalle_horarioid = AH.horario_id
+		/* ¿Tiene el alumno asignado ese horario? */
+		public function horarioEsDelAlumno($horarioid, $alumnoid): bool {
+			if ((int)$horarioid <= 0 || (int)$alumnoid <= 0) { return false; }
+			return (int)$this->ejecutarConsulta("SELECT COUNT(*) FROM asistencia_asignahorario WHERE asignahorario_horarioid = :h AND asignahorario_alumnoid = :a",
+				[':h' => (int)$horarioid, ':a' => (int)$alumnoid])->fetchColumn() > 0;
+		}
 
-								WHERE AH.horario_estado = 'A'";	
-					
-			$datos = $this->ejecutarConsulta($consulta_datos);
-			$datos = $datos->fetchAll();
-			foreach($datos as $rows){				
-				$option.='<option value='.$rows['horario_id'].'>'.$rows['HORARIO'].'</option>';									
+		/* Las <option> del desplegable de horarios, con el nombre y las franjas
+		   en data-* para que el buscador (alumno-form.js) las pinte en dos
+		   líneas, legibles en el teléfono. */
+		public function listarhorariosProfile($horarioid = null, $sedeid = null){
+			$h = static fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
+			$option = "";
+			foreach ($this->horariosDeSede($sedeid, $horarioid) as $x) {
+				$texto = $x['nombre'] . ' · ' . $x['franjas'] . ($x['aviso'] ? ' (' . $x['aviso'] . ')' : '');
+				$option .= '<option value="' . $x['id'] . '" data-nombre="' . $h($x['nombre']) . '" data-franjas="' . $h($x['franjas']) . '"'
+				         . ' data-aviso="' . $h($x['aviso']) . '"' . ((int)$horarioid === $x['id'] ? ' selected' : '') . '>' . $h($texto) . '</option>';
 			}
 			return $option;
 		}

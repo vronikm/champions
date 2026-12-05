@@ -181,7 +181,7 @@
 										<div class="row g-3">
 											<div class="col-12 col-sm-6 col-xl-3">
 												<label class="form-label" for="alumno_sedeid">Sede</label>
-												<select class="form-select" id="alumno_sedeid" name="alumno_sedeid">
+												<select class="form-select" id="alumno_sedeid" name="alumno_sedeid" aria-controls="horarioid">
 													<?php echo $insAlumno->listarSedeAlumno($al['alumno_sedeid']); ?>
 												</select>
 											</div>
@@ -227,11 +227,12 @@
 										<div class="row g-3">
 											<div class="col-12 col-md-8 col-xl-6">
 												<label class="form-label" for="horarioid">Horario</label>
-												<select id="horarioid" class="form-select js-buscador" name="horarioid">
+												<select id="horarioid" class="form-select js-buscador" name="horarioid" aria-describedby="horario_ayuda"
+												        data-sede-guardada="<?php echo (int)$al['alumno_sedeid']; ?>" data-actual="<?php echo (int)$horarioid; ?>">
 													<option value="">Sin horario</option>
 													<?php echo $insAlumno->listarhorariosProfile($horarioid, $al['alumno_sedeid']); ?>
 												</select>
-												<p class="form-text mb-0">Se muestran los horarios de la sede guardada. Si cambia de sede, guarde primero para ver los de la nueva.</p>
+												<p class="form-text mb-0" id="horario_ayuda" aria-live="polite">Los de la sede elegida: al cambiar de sede se cargan los suyos.</p>
 											</div>
 											<div class="col-12">
 												<ul class="ds-perfil__horario" id="horario_dias" aria-live="polite">

@@ -98,6 +98,10 @@ return [
         'jugadorLista'    => ['torneoList'],
         'jugadorNew'      => ['torneoList'],
         'jugadorListaPDF' => ['torneoList'],
+        /* Convocatoria de un partido (migración 107): desde Torneos › Equipos.
+           La imagen también desde Core › Convocatoria, para la vista previa. */
+        'convocatoria'       => ['torneoList'],
+        'convocatoriaImagen' => ['torneoList', 'core:convocatoriaPlantilla'],
 
         /* Carnets y cumpleaños */
         'carnetFoto'         => ['carnetList'],

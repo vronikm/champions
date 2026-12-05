@@ -48,6 +48,8 @@ return [
     "ingresosLugarEntrenamiento", "estadisticas", "reporteIngresosMorames", "facturasList",
     "facturasNew", "facturasEmitidas", "carnetList", "carnetFoto", "carnetPDF",
     "carnetFotoPDF", "cumpleaniosList", "cumpleaniosTarjeta",
+    // Convocatoria de un partido (Torneos › Equipos), migración 107
+    "convocatoria", "convocatoriaImagen",
     "alumnoFotos",
     "importarAlumnos", "inscripcionEnlace", "consentimientoList", "inscripcionPendientes",
     // Alumnos adultos, titulares de sí mismos (migración 086)

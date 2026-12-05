@@ -36,9 +36,21 @@
         nombre: { x: 'nombre_x', y: 'nombre_y', w: 'nombre_ancho', h: null },
         edad:   { x: 'edad_x',   y: 'edad_y',   w: 'edad_ancho',   h: null }
     };
+    /* Otra pantalla (Core › Convocatoria) trae su propio mapa en data-mapa.
+       «t» es el campo del tamaño de letra: si está, el alto de la caja de
+       texto sigue a la letra (en % del ANCHO del fondo, como el generador). */
+    if (lienzo.dataset.mapa) {
+        try { MAPA = JSON.parse(lienzo.dataset.mapa); } catch (e) { /* se queda el de la tarjeta */ }
+    }
 
     var campo = function (nombre) { return document.getElementById(nombre); };
     var acotar = function (v) { return Math.max(0, Math.min(100, v)); };
+
+    /* Alto, en % del lienzo, de una línea de texto de t % del ancho. */
+    function altoDeLetra(t) {
+        var r = lienzo.getBoundingClientRect();
+        return r.height ? acotar(t * r.width / r.height) : 4;
+    }
 
     /* Los números al DOM. */
     function pintarDesdeCampos(area) {
@@ -51,6 +63,8 @@
         caja.style.width = acotar(parseFloat(campo(m.w).value) || 0) + '%';
         if (m.h) {
             caja.style.height = acotar(parseFloat(campo(m.h).value) || 0) + '%';
+        } else if (m.t && campo(m.t)) {
+            caja.style.height = altoDeLetra(parseFloat(campo(m.t).value) || 0) + '%';
         }
     }
 
@@ -64,9 +78,15 @@
         if (m.h && alto !== null) { campo(m.h).value = acotar(alto).toFixed(3); }
     }
 
+    /* Todas las cajas desde sus números: al empezar y cuando cambia la forma
+       del lienzo (las de texto dependen de la proporción). */
+    function pintarTodo() { Object.keys(MAPA).forEach(pintarDesdeCampos); }
+    pintarTodo();
+    window.addEventListener('resize', pintarTodo);
+
     Object.keys(MAPA).forEach(function (area) {
         var m = MAPA[area];
-        [m.x, m.y, m.w, m.h].forEach(function (c) {
+        [m.x, m.y, m.w, m.h, m.t].forEach(function (c) {
             if (!c) { return; }
             var el = campo(c);
             if (el) { el.addEventListener('input', function () { pintarDesdeCampos(area); }); }
@@ -179,7 +199,7 @@
     | cajas están descolocadas para el marco nuevo. Verlo antes permite
     | recolocarlas en la misma pasada.
     */
-    var entrada = document.getElementById('plantilla_marco');
+    var entrada = document.getElementById(lienzo.dataset.entrada || 'plantilla_marco');
     var img = document.getElementById('marcoImg');
     if (entrada && img) {
         entrada.addEventListener('change', function () {
@@ -194,6 +214,7 @@
                 if (img.naturalWidth && img.naturalHeight) {
                     lienzo.style.aspectRatio = img.naturalWidth + '/' + img.naturalHeight;
                 }
+                pintarTodo();
             }, { once: true });
         });
     }

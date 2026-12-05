@@ -3417,4 +3417,396 @@ class coreController
                 : 'Desde ahora los representantes ven la versión ' . $version . ' de «' . CONSENT_TIPOS[$tipo] . '». Las aceptaciones anteriores siguen ligadas al texto que vieron.', 'success');
     }
 
+
+    /*==================================================================
+    | Convocatoria (migración 107)
+    |==================================================================
+    | La imagen de la convocatoria de un partido se genera en Fútbol
+    | (Torneos › Equipos › Convocatoria, app/lib/convocatoria.php); aquí se
+    | decide cómo se ve: el fondo y dónde cae cada texto.
+    |
+    | Mismo modelo que la tarjeta de cumpleaños —porcentajes, varias
+    | plantillas y una sola activa, garantizado también en la base— con dos
+    | diferencias:
+    |
+    |   · El fondo es la imagen ENTERA y los textos van encima: no hace falta
+    |     transparencia, así que vale PNG o JPEG y no se analiza ventana.
+    |   · El archivo subido se VUELVE A CODIFICAR con GD (JPEG). Lo que queda
+    |     en disco son sólo píxeles: nada de lo que viniera escondido en el
+    |     archivo original —metadatos, un PHP pegado detrás— llega al servidor.
+    */
+
+    /** Las columnas de diseño de convocatoria_plantilla (todo menos id, nombre, archivo y estado). */
+    private const CONV_COLUMNAS = [
+        'mayusculas',
+        'lista_x', 'lista_y', 'lista_ancho', 'lista_alto', 'lista_tam', 'lista_color', 'lista_columnas', 'lista_numerar',
+        'torneo_x', 'torneo_y', 'torneo_ancho', 'torneo_tam', 'torneo_color', 'torneo_alinea', 'torneo_texto',
+        'rival_x', 'rival_y', 'rival_ancho', 'rival_tam', 'rival_color', 'rival_alinea', 'rival_texto',
+        'fecha_x', 'fecha_y', 'fecha_ancho', 'fecha_tam', 'fecha_color', 'fecha_alinea', 'fecha_texto',
+        'lugar_x', 'lugar_y', 'lugar_ancho', 'lugar_tam', 'lugar_color', 'lugar_alinea', 'lugar_texto',
+        'pie_activo', 'pie_fondo', 'pie_color',
+    ];
+
+    /** Los textos y su plantilla por defecto (la de la migración 107). */
+    public const CONV_TEXTOS = [
+        'torneo' => '{torneo}',
+        'rival'  => '{equipo} vs {rival}',
+        'fecha'  => '{dia} {fecha} · {hora}',
+        'lugar'  => '{lugar}',
+    ];
+
+    /** Los fondos viven con las imágenes de Fútbol, que es quien dibuja. */
+    private function carpetaConvocatoria(): string
+    {
+        return DS_HUB_PATH . 'ds_futbol' . DIRECTORY_SEPARATOR . 'app'
+             . DIRECTORY_SEPARATOR . 'views' . DIRECTORY_SEPARATOR . 'imagenes'
+             . DIRECTORY_SEPARATOR . 'convocatorias' . DIRECTORY_SEPARATOR;
+    }
+
+    public function plantillasConvocatoria(): array
+    {
+        return $this->filas(
+            "SELECT plantilla_id, plantilla_nombre, plantilla_archivo, plantilla_estado, plantilla_modificado
+               FROM convocatoria_plantilla
+              ORDER BY plantilla_estado, plantilla_nombre");
+    }
+
+    /** Una plantilla (o la activa) con el tamaño real de su fondo, leído del archivo. */
+    public function plantillaConvocatoria(int $id = 0): ?array
+    {
+        $p = $this->fila(
+            $id > 0
+                ? "SELECT * FROM convocatoria_plantilla WHERE plantilla_id = :id"
+                : "SELECT * FROM convocatoria_plantilla ORDER BY plantilla_estado, plantilla_id LIMIT 1",
+            $id > 0 ? [':id' => $id] : []);
+        if ($p === []) { return null; }
+
+        $ruta = $this->carpetaConvocatoria() . basename((string) $p['plantilla_archivo']);
+        $p['fondo_existe'] = is_file($ruta);
+        /* Sin fondo, el generador usa un lienzo de 1080 × 1350: el editor
+           enseña esa misma proporción. */
+        $p['fondo_ancho'] = 1080;
+        $p['fondo_alto']  = 1350;
+        if ($p['fondo_existe'] && ($tam = @getimagesize($ruta))) {
+            $p['fondo_ancho'] = $tam[0];
+            $p['fondo_alto']  = $tam[1];
+        }
+        return $p;
+    }
+
+    /**
+     * Recibe el fondo, lo valida y lo guarda RECODIFICADO como JPEG.
+     * Devuelve ['archivo' => nombre] o ['error' => motivo].
+     */
+    private function guardarFondoConvocatoria(string $campo): array
+    {
+        if (!isset($_FILES[$campo]) || $_FILES[$campo]['error'] === UPLOAD_ERR_NO_FILE) {
+            return ['error' => 'No llegó ningún archivo.'];
+        }
+        if ($_FILES[$campo]['error'] !== UPLOAD_ERR_OK) {
+            return ['error' => 'No se pudo recibir el archivo. Puede que supere el tamaño permitido por el servidor.'];
+        }
+        $tmp = $_FILES[$campo]['tmp_name'];
+        if (!is_uploaded_file($tmp)) {
+            return ['error' => 'El archivo no llegó por una subida válida.'];
+        }
+        if ($_FILES[$campo]['size'] > 8 * 1024 * 1024) {
+            return ['error' => 'El fondo no puede pasar de 8 MB.'];
+        }
+
+        /* El contenido, no la extensión del nombre. */
+        $info = @getimagesize($tmp);
+        if ($info === false || !in_array($info[2], [IMAGETYPE_PNG, IMAGETYPE_JPEG], true)) {
+            return ['error' => 'El fondo tiene que ser una imagen PNG o JPG.'];
+        }
+        [$w, $h] = $info;
+        if ($w < 400 || $h < 400) {
+            return ['error' => 'La imagen es muy pequeña (' . $w . ' × ' . $h . ' px): use una de al menos 1080 px de ancho.'];
+        }
+        /* Más de 16 megapíxeles no aporta nada a una imagen para el teléfono
+           y GD necesitaría cientos de megas de memoria para abrirla. */
+        if ($w * $h > 16000000) {
+            return ['error' => 'La imagen es demasiado grande (' . $w . ' × ' . $h . ' px). Exporte una de 2160 px de ancho o menos.'];
+        }
+
+        $origen = $info[2] === IMAGETYPE_PNG ? @imagecreatefrompng($tmp) : @imagecreatefromjpeg($tmp);
+        if (!$origen) {
+            return ['error' => 'No se pudo leer la imagen. Expórtela de nuevo e inténtelo otra vez.'];
+        }
+
+        /* Se reduce a 2160 px de ancho: el doble de lo que muestra un
+           teléfono, y genera rápido. Sobre blanco, por si el PNG trae
+           transparencia (JPEG no la guarda). */
+        $ancho = min($w, 2160);
+        $alto  = (int) round($h * $ancho / $w);
+        $lienzo = imagecreatetruecolor($ancho, $alto);
+        imagefill($lienzo, 0, 0, imagecolorallocate($lienzo, 255, 255, 255));
+        imagealphablending($lienzo, true);
+        imagecopyresampled($lienzo, $origen, 0, 0, 0, 0, $ancho, $alto, $w, $h);
+        imagedestroy($origen);
+
+        $carpeta = $this->carpetaConvocatoria();
+        if (!is_dir($carpeta) && !@mkdir($carpeta, 0775, true)) {
+            imagedestroy($lienzo);
+            return ['error' => 'No se pudo crear la carpeta de fondos.'];
+        }
+        if (!is_writable($carpeta)) {
+            imagedestroy($lienzo);
+            return ['error' => 'La carpeta de fondos no admite escritura: ' . $carpeta];
+        }
+
+        $nombre = 'fondo_' . date('YmdHis') . '.jpg';
+        $ok = @imagejpeg($lienzo, $carpeta . $nombre, 92);
+        imagedestroy($lienzo);
+        if (!$ok) {
+            @unlink($carpeta . $nombre);
+            return ['error' => 'No se pudo guardar el fondo.'];
+        }
+        return ['archivo' => $nombre];
+    }
+
+    /**
+     * Retira los fondos que no usa ninguna plantilla. Mismos frenos que los
+     * marcos de la tarjeta: sólo el patrón que genera este código, nunca uno
+     * en uso y nunca uno de la última hora.
+     */
+    private function limpiarFondosHuerfanos(): void
+    {
+        $carpeta = $this->carpetaConvocatoria();
+        if (!is_dir($carpeta)) { return; }
+
+        $enUso = [];
+        foreach ($this->filas("SELECT plantilla_archivo FROM convocatoria_plantilla") as $f) {
+            $enUso[strtolower(basename((string) $f['plantilla_archivo']))] = true;
+        }
+        $limite = time() - 3600;
+        foreach ((array) glob($carpeta . 'fondo_*.jpg') as $ruta) {
+            $nombre = basename($ruta);
+            if (!preg_match('~^fondo_\d{14}\.jpg$~', $nombre)) { continue; }
+            if (isset($enUso[strtolower($nombre)])) { continue; }
+            if (@filemtime($ruta) > $limite) { continue; }
+            @unlink($ruta);
+        }
+    }
+
+    /** Las medidas que llegan por POST, acotadas; lo que falte se toma de $actual. */
+    private function medidasConvocatoria(array $actual): array
+    {
+        $num = static fn(string $c, float $min, float $max): float =>
+            round(max($min, min($max, (float) str_replace(',', '.', (string)($_POST[$c] ?? $actual[$c])))), 3);
+        $col = static function (string $c) use ($actual): string {
+            $v = strtoupper(trim((string)($_POST[$c] ?? '')));
+            return preg_match('~^#[0-9A-F]{6}$~', $v) ? $v : (string) $actual[$c];
+        };
+        $alin = static function (string $c) use ($actual): string {
+            $v = strtoupper(trim((string)($_POST[$c] ?? '')));
+            return in_array($v, ['I', 'C', 'D'], true) ? $v : (string) $actual[$c];
+        };
+        $sn = static fn(string $c): string => (($_POST[$c] ?? '') === '1') ? 'S' : 'N';
+
+        $m = [
+            'mayusculas'     => $sn('mayusculas'),
+            'lista_x'        => $num('lista_x', 0, 100),
+            'lista_y'        => $num('lista_y', 0, 100),
+            'lista_ancho'    => $num('lista_ancho', 1, 100),
+            'lista_alto'     => $num('lista_alto', 1, 100),
+            'lista_tam'      => $num('lista_tam', 0.5, 20),
+            'lista_color'    => $col('lista_color'),
+            'lista_columnas' => max(0, min(3, (int)($_POST['lista_columnas'] ?? $actual['lista_columnas']))),
+            'lista_numerar'  => $sn('lista_numerar'),
+            'pie_activo'     => $sn('pie_activo'),
+            'pie_fondo'      => $col('pie_fondo'),
+            'pie_color'      => $col('pie_color'),
+        ];
+        foreach (self::CONV_TEXTOS as $k => $porDefecto) {
+            $m[$k . '_x']      = $num($k . '_x', 0, 100);
+            $m[$k . '_y']      = $num($k . '_y', 0, 100);
+            $m[$k . '_ancho']  = $num($k . '_ancho', 1, 100);
+            $m[$k . '_tam']    = $num($k . '_tam', 0.5, 20);
+            $m[$k . '_color']  = $col($k . '_color');
+            $m[$k . '_alinea'] = $alin($k . '_alinea');
+            /* Una línea, sin caracteres de control. Vacío = no se dibuja
+               ese texto, así que se respeta. */
+            $t = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string)($_POST[$k . '_texto'] ?? $actual[$k . '_texto'])) ?? '';
+            $m[$k . '_texto']  = mb_substr(trim($t), 0, 80, 'UTF-8');
+        }
+        return $m;
+    }
+
+    public function nuevaPlantillaConvocatoria(): string
+    {
+        if (!csrf_valido()) {
+            return $this->alerta('simple', 'Solicitud no verificada', 'Recargue la página e inténtelo de nuevo.', 'error');
+        }
+        if (!puede_crear('convocatoriaPlantilla')) {
+            return $this->alerta('simple', 'Acceso denegado', 'Su rol no puede crear plantillas de convocatoria.', 'error');
+        }
+
+        $nombre = mb_substr(trim((string)($_POST['plantilla_nombre'] ?? '')), 0, 80, 'UTF-8');
+        if ($nombre === '') {
+            return $this->alerta('simple', 'Faltan datos', 'La plantilla necesita un nombre.', 'error');
+        }
+        if ((int) $this->escalar("SELECT COUNT(1) FROM convocatoria_plantilla WHERE plantilla_nombre = :n", [':n' => $nombre]) > 0) {
+            return $this->alerta('simple', 'Nombre repetido', 'Ya hay una plantilla «' . $nombre . '».', 'error');
+        }
+        $base = $this->plantillaConvocatoria((int)($_POST['copiar_de'] ?? 0));
+        if ($base === null) {
+            return $this->alerta('simple', 'Error', 'No hay ninguna plantilla de la que copiar las medidas. ¿Se aplicó la migración 107?', 'error');
+        }
+        if (empty($_FILES['plantilla_fondo']['name'])) {
+            return $this->alerta('simple', 'Falta el fondo', 'Una plantilla nueva necesita su propia imagen de fondo.', 'error');
+        }
+
+        $subido = $this->guardarFondoConvocatoria('plantilla_fondo');
+        if (isset($subido['error'])) {
+            return $this->alerta('simple', 'Fondo no válido', $subido['error'], 'error');
+        }
+
+        /* Los nombres de columna salen de CONV_COLUMNAS, nunca del POST. */
+        $cols = self::CONV_COLUMNAS;
+        $par  = [':nombre' => $nombre, ':archivo' => $subido['archivo'], ':usr' => usuario_actual_id()];
+        foreach ($cols as $c) { $par[':' . $c] = $base[$c]; }
+
+        $n = $this->escribir(
+            "INSERT INTO convocatoria_plantilla
+                (plantilla_nombre, plantilla_archivo, plantilla_estado, " . implode(', ', $cols) . ",
+                 plantilla_usuarioid, plantilla_modificado)
+             VALUES (:nombre, :archivo, 'I', :" . implode(', :', $cols) . ", :usr, NOW())", $par);
+
+        if ($n < 1) {
+            @unlink($this->carpetaConvocatoria() . $subido['archivo']);
+            return $this->alerta('simple', 'Error', 'No se pudo crear la plantilla.', 'error');
+        }
+        $this->limpiarFondosHuerfanos();
+
+        return $this->alerta('recargar', 'Plantilla creada',
+            'Se creó «' . $nombre . '» con las medidas de «' . $base['plantilla_nombre']
+            . '». Todavía NO es la que se usa: ajústela y luego pulse «Usar esta».', 'success');
+    }
+
+    /** Pone una plantilla como la que se usa; las dos escrituras, en transacción. */
+    public function activarPlantillaConvocatoria(): string
+    {
+        if (!csrf_valido()) {
+            return $this->alerta('simple', 'Solicitud no verificada', 'Recargue la página e inténtelo de nuevo.', 'error');
+        }
+        if (!puede_editar('convocatoriaPlantilla')) {
+            return $this->alerta('simple', 'Acceso denegado', 'Su rol no puede cambiar la plantilla de convocatoria.', 'error');
+        }
+        $id = (int)($_POST['plantilla_id'] ?? 0);
+        $p  = $id > 0 ? $this->plantillaConvocatoria($id) : null;
+        if ($p === null) {
+            return $this->alerta('simple', 'Error', 'La plantilla no existe.', 'error');
+        }
+        if (!$p['fondo_existe']) {
+            return $this->alerta('simple', 'No se puede activar',
+                'Esta plantilla no tiene su imagen de fondo en la carpeta. Súbala antes de activarla.', 'error');
+        }
+
+        $con = $this->con();
+        if ($con === null) {
+            return $this->alerta('simple', 'Error', 'Sin conexión a la base.', 'error');
+        }
+        try {
+            $con->beginTransaction();
+            $con->prepare("UPDATE convocatoria_plantilla SET plantilla_estado = 'I' WHERE plantilla_estado = 'A'")->execute();
+            $con->prepare("UPDATE convocatoria_plantilla SET plantilla_estado = 'A',
+                                  plantilla_usuarioid = :usr, plantilla_modificado = NOW()
+                            WHERE plantilla_id = :id")
+                ->execute([':id' => $id, ':usr' => usuario_actual_id()]);
+            $con->commit();
+        } catch (\Throwable $e) {
+            if ($con->inTransaction()) { $con->rollBack(); }
+            return $this->alerta('simple', 'Error', 'No se pudo activar la plantilla.', 'error');
+        }
+        return $this->alerta('recargar', 'Plantilla en uso',
+            'Las convocatorias se generarán con «' . $p['plantilla_nombre'] . '».', 'success');
+    }
+
+    /** Borra una plantilla: nunca la activa ni la última. */
+    public function eliminarPlantillaConvocatoria(): string
+    {
+        if (!csrf_valido()) {
+            return $this->alerta('simple', 'Solicitud no verificada', 'Recargue la página e inténtelo de nuevo.', 'error');
+        }
+        if (!puede_eliminar('convocatoriaPlantilla')) {
+            return $this->alerta('simple', 'Acceso denegado', 'Su rol no puede eliminar plantillas de convocatoria.', 'error');
+        }
+        $id = (int)($_POST['plantilla_id'] ?? 0);
+        $p  = $this->fila("SELECT * FROM convocatoria_plantilla WHERE plantilla_id = :id", [':id' => $id]);
+        if ($p === []) {
+            return $this->alerta('simple', 'Error', 'La plantilla no existe.', 'error');
+        }
+        if ($p['plantilla_estado'] === 'A') {
+            return $this->alerta('simple', 'No se puede eliminar', 'Es la plantilla que se usa. Active otra primero.', 'error');
+        }
+        if ((int) $this->escalar("SELECT COUNT(1) FROM convocatoria_plantilla") <= 1) {
+            return $this->alerta('simple', 'No se puede eliminar', 'Es la única plantilla que queda.', 'error');
+        }
+        if ($this->escribir("DELETE FROM convocatoria_plantilla WHERE plantilla_id = :id", [':id' => $id]) < 1) {
+            return $this->alerta('simple', 'Error', 'No se pudo eliminar.', 'error');
+        }
+
+        /* El fondo, sólo si nadie más lo usa y lo generó este código. */
+        $archivo = basename((string) $p['plantilla_archivo']);
+        $otras = (int) $this->escalar("SELECT COUNT(1) FROM convocatoria_plantilla WHERE plantilla_archivo = :a",
+                                      [':a' => $p['plantilla_archivo']]);
+        if ($otras === 0 && preg_match('~^fondo_\d{14}\.jpg$~', $archivo)) {
+            @unlink($this->carpetaConvocatoria() . $archivo);
+        }
+        return $this->alerta('recargar', 'Plantilla eliminada', 'Se eliminó «' . $p['plantilla_nombre'] . '».', 'success');
+    }
+
+    /** Guarda nombre, medidas y, si llega, el fondo nuevo de una plantilla. */
+    public function guardarPlantillaConvocatoria(): string
+    {
+        if (!csrf_valido()) {
+            return $this->alerta('simple', 'Solicitud no verificada', 'Recargue la página e inténtelo de nuevo.', 'error');
+        }
+        if (!puede_editar('convocatoriaPlantilla')) {
+            return $this->alerta('simple', 'Acceso denegado', 'Su rol no puede editar la plantilla de convocatoria.', 'error');
+        }
+        $id = (int)($_POST['plantilla_id'] ?? 0);
+        $actual = $id > 0 ? $this->fila("SELECT * FROM convocatoria_plantilla WHERE plantilla_id = :id", [':id' => $id]) : [];
+        if ($actual === []) {
+            return $this->alerta('simple', 'Error', 'La plantilla no existe.', 'error');
+        }
+        $nombre = mb_substr(trim((string)($_POST['plantilla_nombre'] ?? '')), 0, 80, 'UTF-8');
+        if ($nombre === '') {
+            return $this->alerta('simple', 'Faltan datos', 'La plantilla necesita un nombre.', 'error');
+        }
+        if ((int) $this->escalar("SELECT COUNT(1) FROM convocatoria_plantilla WHERE plantilla_nombre = :n AND plantilla_id <> :id",
+                                 [':n' => $nombre, ':id' => $id]) > 0) {
+            return $this->alerta('simple', 'Nombre repetido', 'Ya hay otra plantilla «' . $nombre . '».', 'error');
+        }
+
+        $archivo = (string) $actual['plantilla_archivo'];
+        if (!empty($_FILES['plantilla_fondo']['name'])) {
+            $subido = $this->guardarFondoConvocatoria('plantilla_fondo');
+            if (isset($subido['error'])) {
+                return $this->alerta('simple', 'Fondo no válido', $subido['error'], 'error');
+            }
+            $archivo = $subido['archivo'];
+        }
+
+        $m = $this->medidasConvocatoria($actual);
+        $set = [];
+        $par = [':id' => $id, ':nombre' => $nombre, ':archivo' => $archivo, ':usr' => usuario_actual_id()];
+        foreach (self::CONV_COLUMNAS as $c) { $set[] = $c . ' = :' . $c; $par[':' . $c] = $m[$c]; }
+
+        $n = $this->escribir(
+            "UPDATE convocatoria_plantilla SET plantilla_nombre = :nombre, plantilla_archivo = :archivo, "
+            . implode(', ', $set) . ", plantilla_usuarioid = :usr, plantilla_modificado = NOW()
+              WHERE plantilla_id = :id", $par);
+        if ($n < 0) {
+            return $this->alerta('simple', 'Error', 'No se pudo guardar la plantilla.', 'error');
+        }
+
+        /* El fondo anterior queda huérfano y se barre (si tiene más de una
+           hora; si no, en el siguiente guardado). */
+        $this->limpiarFondosHuerfanos();
+
+        return $this->alerta('recargar', 'Guardado', 'La plantilla se actualizó. La vista previa ya muestra los cambios.', 'success');
+    }
+
 }

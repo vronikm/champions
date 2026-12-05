@@ -23,6 +23,7 @@ return [
     'puntoEmisionList',
     'carnetConfig',
     'tarjetaCumple',
+    'convocatoriaPlantilla',
     'redesSociales',
     'consentimientoTextos',
 ];

@@ -171,14 +171,21 @@ CSS;
 							<tbody>
 							<?php foreach ($alumnos as $a):
 								$anio = substr((string)$a['alumno_fechanacimiento'], 0, 4);
-								/* La posición preferida de su ficha, si la tiene («No definido» no está en la lista). */
+								/* La posición con la que viene elegida: la de su ficha y, si la
+								   ficha no la tiene («No definido» no está en la lista), la de su
+								   último equipo. Se puede cambiar en el desplegable. */
 								$preferida = (string)$a['alumno_posicionid'];
+								$origenPos = 'su ficha';
+								if (!isset($posiciones[$preferida])) {
+									$preferida = (string)$a['posicion_ultima'];
+									$origenPos = 'su último equipo';
+								}
 								$preferida = isset($posiciones[$preferida]) ? $preferida : ''; ?>
 								<tr data-alumno="<?php echo (int)$a['alumno_id']; ?>" data-nombre="<?php echo $h($a['nombre']); ?>"
 								    data-repre="<?php echo $h($a['representante']); ?>" data-correo="<?php echo $h(filter_var(trim((string)$a['repre_correo']), FILTER_VALIDATE_EMAIL) ?: ''); ?>">
 									<td class="ds-ficha__principal" data-search="<?php echo $h($a['nombre'] . ' ' . $a['alumno_identificacion'] . ' ' . $anio . ' ' . $a['sede_nombre'] . ($preferida !== '' ? ' ' . $posiciones[$preferida] : '')); ?>">
 										<div class="ds-ficha__nombre"><?php echo $h($a['nombre']); ?></div>
-										<div class="ds-ficha__meta"><?php echo $h($a['alumno_identificacion']); ?> · <?php echo $h($anio); ?> · <?php echo $h($a['sede_nombre']); ?><?php if ($preferida !== ''): ?> · <i class="fas fa-futbol" aria-hidden="true"></i> <?php echo $h($posiciones[$preferida]); ?><?php endif; ?></div>
+										<div class="ds-ficha__meta"><?php echo $h($a['alumno_identificacion']); ?> · <?php echo $h($anio); ?> · <?php echo $h($a['sede_nombre']); ?><?php if ($preferida !== ''): ?> · <span title="Posición según <?php echo $origenPos; ?>"><i class="fas fa-futbol" aria-hidden="true"></i> <?php echo $h($posiciones[$preferida]); ?> <span class="text-body-secondary small">(<?php echo $origenPos; ?>)</span></span><?php endif; ?></div>
 									</td>
 									<td class="ds-ficha__estado" data-p="pago">
 										<?php if ($a['pago_id']): ?>
@@ -342,7 +349,10 @@ document.addEventListener('DOMContentLoaded', function () {
 		b.disabled = true;
 		enviar({ modulo_jugador: 'agregar', equipo_id: EQUIPO, alumno_id: tr.dataset.alumno, posicion: seleccion(tr, 'posicion'), tipo: seleccion(tr, 'tipo') })
 			.then(function (r) {
-				if (r.tipo === 'Toast_Success') { aviso('success', 'Agregado al equipo', tr.dataset.nombre); quitarFila(tr); }
+				if (r.tipo === 'Toast_Success') {
+					aviso('success', 'Agregado al equipo', tr.dataset.nombre + (r.ficha ? ' · su posición quedó también en su ficha' : ''));
+					quitarFila(tr);
+				}
 				else { b.disabled = false; Swal.fire({ icon: 'error', title: r.titulo || 'No se agregó', text: r.texto || '' }); }
 			})
 			.catch(function () { b.disabled = false; Swal.fire({ icon: 'error', title: 'Sin conexión', text: 'No fue posible comunicarse con el servidor.' }); });
@@ -403,6 +413,7 @@ document.addEventListener('DOMContentLoaded', function () {
 				$p('recibo').href = BASE + 'pagosRecibo/' + r.pago_id + '/'; $p('recibo').hidden = false;
 				paso('fa-circle-check', 'success', 'Pago registrado: <strong>$' + esc(r.valor) + '</strong>, recibo <strong>' + esc(r.recibo) + '</strong>.');
 				paso('fa-circle-check', 'success', esc(r.alumno) + ' quedó en el equipo.');
+				if (r.ficha) { paso('fa-circle-check', 'success', 'Su posición quedó también en su ficha (no tenía una).'); }
 				quitarFila(tr);
 				if (!tr.dataset.correo) { paso('fa-circle-info', 'secondary', 'Sin correo del representante: el recibo no se envió.'); return; }
 				var correo = paso('fa-spinner fa-spin', 'secondary', 'Enviando el recibo a ' + esc(tr.dataset.correo) + '…');

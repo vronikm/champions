@@ -388,7 +388,8 @@
 						<td class="ds-ficha__dato ds-equipo__valor ds-col-opcional" data-etiqueta="Inscripción por alumno" data-order="'.(float)$rows['equipo_valorinscripcion'].'">'.$valor.'</td>
 						<td class="ds-ficha__estado" data-order="'.$h($rows['ESTADO']).'">'.$badge.'</td>
 						<td class="ds-tabla-acciones ds-ficha__acciones"><div class="ds-ficha__botones">
-							<a href="'.APP_URL.'jugadorLista/'.$torneo.'/'.$id.'/" class="btn btn-primary btn-sm ds-ficha__primario"><i class="fas fa-list me-1" aria-hidden="true"></i>Jugadores</a>
+							<a href="'.APP_URL.'jugadorLista/'.$torneo.'/'.$id.'/" class="btn btn-primary btn-sm ds-ficha__primario" title="Jugadores" aria-label="Jugadores del equipo '.$h($rows['equipo_nombre']).'"><i class="fas fa-list me-1" aria-hidden="true"></i><span class="ds-equipo__btn-texto">Jugadores</span></a>
+							<a href="'.APP_URL.'convocatoria/'.$torneo.'/'.$id.'/" class="btn btn-outline-warning btn-sm" title="Convocatoria de un partido" aria-label="Convocatoria del equipo '.$h($rows['equipo_nombre']).'"><i class="fas fa-bullhorn" aria-hidden="true"></i><span class="ds-equipo__btn-texto ms-1">Convocatoria</span></a>
 							<a href="'.APP_URL.'jugadorNew/'.$torneo.'/'.$id.'/" class="btn btn-outline-primary btn-sm" title="Asignar jugadores" aria-label="Asignar jugadores"><i class="fas fa-user-plus"></i></a>
 							'.$this->siPuede('editar','torneoList','<a href="'.APP_URL.'equipoList/'.$torneo.'/'.$id.'/" class="btn btn-outline-success btn-sm eq-editar" data-equipo="'.$datosModal.'" title="Editar" aria-label="Editar el equipo '.$h($rows['equipo_nombre']).'"><i class="fas fa-pen"></i></a>').'
 							'.$this->siPuede('editar','torneoList','<form class="FormularioAjax" action="'.APP_URL.'app/ajax/equipoAjax.php" method="POST" autocomplete="off">

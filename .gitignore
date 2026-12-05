@@ -37,6 +37,8 @@
 /ds_futbol/app/views/imagenes/ingresos/*
 # Imágenes del carnet subidas desde Core › Carnets › Diseño del carnet
 /ds_futbol/app/views/imagenes/carnet/carnet_*.jpg
+# Fondos de la convocatoria subidos desde Core › Convocatoria (migración 107)
+/ds_futbol/app/views/imagenes/convocatorias/fondo_*.jpg
 /ds_futbol/app/views/fotos/usuario/*
 
 # Excepciones: los marcadores de posición que el código referencia

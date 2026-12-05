@@ -184,7 +184,9 @@
 			if($agregar_jugador->rowCount()==1){
 				$alerta=[
 					"tipo"=>"Toast_Success",
-					"titulo"=>"Jugador agregado correctamente..!!" 
+					"titulo"=>"Jugador agregado correctamente..!!",
+					/* Si su ficha no tenía posición, queda la elegida aquí. */
+					"ficha"=>$this->posicionAFichaSiVacia((int)$alumno_id, (string)$posicion_id)
 				];
 				/*
 				$alerta=[
@@ -327,6 +329,30 @@
 				 WHERE T.tabla_nombre = 'posicion_juego' AND C.catalogo_estado = 'A' AND C.catalogo_valor <> '3ND'
 				 ORDER BY C.catalogo_descripcion")->fetchAll(\PDO::FETCH_KEY_PAIR);
 		}
+		/**
+		 * Si la ficha del alumno no tiene posición («No definido» o vacía),
+		 * le pone la que se eligió para el equipo. Una posición que la ficha
+		 * ya tiene no se pisa. Sólo códigos del catálogo activo (no «No
+		 * definido»). Devuelve true si la escribió.
+		 *
+		 * La usan «Agregar» y «Pagar y agregar» de jugadorNew y la posición
+		 * de «Convocados» (convocatoriaController::actualizarPosicion). Si
+		 * falla no deshace nada: la posición del equipo ya quedó guardada.
+		 */
+		public function posicionAFichaSiVacia(int $alumnoId, string $codigo): bool
+		{
+			if ($alumnoId <= 0 || !isset($this->catalogoPosicionesEquipo()[$codigo])) { return false; }
+			try {
+				return $this->ejecutarConsulta(
+					"UPDATE sujeto_alumno SET alumno_posicionid = :c
+					  WHERE alumno_id = :a AND (alumno_posicionid IS NULL OR alumno_posicionid IN ('', '3ND'))",
+					[':c' => $codigo, ':a' => $alumnoId])->rowCount() === 1;
+			} catch (\Throwable $e) {
+				error_log('[posicionAFichaSiVacia] ' . $e->getMessage());
+				return false;
+			}
+		}
+
         public function listarCatalogoTipo(){
 			$option="";
 
@@ -502,6 +528,11 @@
 				"SELECT a.alumno_id, a.alumno_identificacion, a.alumno_fechanacimiento, s.sede_nombre, a.alumno_posicionid,
 				        CONCAT_WS(' ', a.alumno_primernombre, a.alumno_segundonombre, a.alumno_apellidopaterno, a.alumno_apellidomaterno) AS nombre,
 				        CONCAT_WS(' ', r.repre_primernombre, r.repre_apellidopaterno) AS representante, r.repre_correo,
+				        /* Dónde jugó en su último equipo: la ficha casi nunca tiene la
+				           posición («No definido»), pero las nóminas anteriores sí. */
+				        (SELECT j2.jugador_posicioncod FROM torneo_jugador j2
+				          WHERE j2.jugador_alumnoid = a.alumno_id AND j2.jugador_posicioncod NOT IN ('', '3ND')
+				          ORDER BY j2.jugador_equipoid DESC LIMIT 1) AS posicion_ultima,
 				        (SELECT p.pago_id FROM alumno_pago p
 				          WHERE p.pago_alumnoid = a.alumno_id AND p.pago_rubroid = 'RPC' AND p.pago_campeonatoid = :torneo2 AND p.pago_estado <> 'E'
 				          ORDER BY p.pago_id DESC LIMIT 1) AS pago_id,
@@ -633,9 +664,13 @@
 				return $error('No se pudo registrar el pago. Inténtelo de nuevo.');
 			}
 
+			/* Después del pago (no dentro): si esto falla, el cobro sigue hecho. */
+			$ficha = $this->posicionAFichaSiVacia($alumnoId, $posicion);
+
 			return json_encode([
 				'tipo'    => 'pago_inscripcion',
 				'icono'   => 'success',
+				'ficha'   => $ficha,
 				'pago_id' => $pagoId,
 				'recibo'  => $pago_recibo,
 				'valor'   => number_format((float)$valor, 2, '.', ''),

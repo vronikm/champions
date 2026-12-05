@@ -133,6 +133,11 @@ switch ($_POST['modulo_core']) {
     case 'nuevaPlantillaCumple':    echo $insCore->nuevaPlantillaCumple();    break;
     case 'activarPlantillaCumple':  echo $insCore->activarPlantillaCumple();  break;
     case 'eliminarPlantillaCumple': echo $insCore->eliminarPlantillaCumple(); break;
+    /* Convocatoria de un partido (migración 107): misma mecánica. */
+    case 'guardarPlantillaConvocatoria':  echo $insCore->guardarPlantillaConvocatoria();  break;
+    case 'nuevaPlantillaConvocatoria':    echo $insCore->nuevaPlantillaConvocatoria();    break;
+    case 'activarPlantillaConvocatoria':  echo $insCore->activarPlantillaConvocatoria();  break;
+    case 'eliminarPlantillaConvocatoria': echo $insCore->eliminarPlantillaConvocatoria(); break;
     case 'guardarTextoConsentimiento': echo $insCore->guardarTextoConsentimiento(); break;
 
     default:

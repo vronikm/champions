@@ -22,6 +22,11 @@ $h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES
 $puedeCrear  = puede_crear('torneoList');
 $puedeEditar = puede_editar('torneoList');
 
+/* Escudo de la escuela en el torneo (migración 109): por defecto el de Core ›
+   Organización; se puede subir otro para el torneo. Sale en la convocatoria. */
+$conEscudo     = $insTorneo->tieneEscudo();
+$escudoEscuela = function_exists('ds_logo_url') ? ds_logo_url(0) : '';
+
 /* Enlace /torneoList/{id}/: abre ese torneo en el modal. */
 $abrirId = (int)($url[1] ?? 0);
 
@@ -268,6 +273,26 @@ require_once "app/views/inc/cabecera.php";
 								</div>
 							</div>
 						</div>
+						<?php if ($conEscudo): ?>
+							<?php /* El escudo de nuestro equipo en la imagen de la convocatoria. */ ?>
+							<div class="col-12">
+								<label for="torneo_escudo" class="form-label">Escudo de la escuela <span class="text-body-secondary small">(para la convocatoria)</span></label>
+								<input type="hidden" name="torneo_escudo_quitar" id="torEscudoQuitar" value="0">
+								<div class="tor-escudo">
+									<div class="tor-escudo__marco" aria-hidden="true">
+										<img src="" alt="" id="torEscudoVista" hidden>
+										<i class="fas fa-shield-halved" id="torEscudoVacio"></i>
+									</div>
+									<div class="flex-grow-1 min-w-0">
+										<div class="small fw-semibold" id="torEscudoEstado">El de la escuela</div>
+										<input type="file" class="form-control mt-1" name="torneo_escudo" id="torneo_escudo" accept="image/png" aria-describedby="torEscudoAyuda">
+										<div class="form-text" id="torEscudoAyuda">PNG con fondo transparente, hasta 4 MB. Si no elige uno, se usa el de la escuela.</div>
+										<button type="button" class="btn btn-link btn-sm px-0" id="torEscudoEscuela" hidden>
+											<i class="fas fa-rotate-left me-1" aria-hidden="true"></i>Usar el de la escuela</button>
+									</div>
+								</div>
+							</div>
+						<?php endif; ?>
 					</div>
 				</div>
 				<div class="modal-footer tor-modal__pie">
@@ -354,6 +379,62 @@ require_once "app/views/inc/cabecera.php";
 			mostrarFoto(URL.createObjectURL(f)); ayuda.textContent = f.name;
 		});
 
+		/* Escudo de la escuela: se ve el que saldrá en la convocatoria (el
+		   propio del torneo, el recién elegido o el de la escuela). El
+		   servidor exige PNG con fondo transparente; aquí sólo se avisa antes. */
+		var escudo = {
+			campo: $('torneo_escudo'), quitar: $('torEscudoQuitar'), vista: $('torEscudoVista'), vacio: $('torEscudoVacio'),
+			estado: $('torEscudoEstado'), ayuda: $('torEscudoAyuda'), escuela: $('torEscudoEscuela'),
+			deEscuela: <?php echo json_encode($escudoEscuela, JSON_UNESCAPED_SLASHES); ?>, propio: '', elegido: ''
+		};
+		var AYUDA_ESCUDO = escudo.ayuda ? escudo.ayuda.textContent : '';
+		function pintarEscudo() {
+			var url = escudo.elegido || (escudo.quitar.value === '1' ? '' : escudo.propio) || escudo.deEscuela;
+			escudo.vista.hidden = !url; escudo.vacio.hidden = !!url;
+			if (url) { escudo.vista.src = url; } else { escudo.vista.removeAttribute('src'); }
+			var propio = !!escudo.elegido || (!!escudo.propio && escudo.quitar.value !== '1');
+			escudo.estado.textContent = escudo.elegido ? 'Nuevo escudo para este torneo (se guarda al guardar)'
+				: (propio ? 'Escudo propio de este torneo' : (escudo.deEscuela ? 'El de la escuela (Core › Organización)' : 'La escuela no tiene logo: saldrán sus iniciales'));
+			escudo.escuela.hidden = !propio;
+		}
+		/* ¿El borde del PNG es transparente? Lo mismo que mira el servidor,
+		   para avisar sin esperar al guardado. */
+		function bordeTransparente(img) {
+			var c = document.createElement('canvas'), w = c.width = img.naturalWidth, h = c.height = img.naturalHeight;
+			var x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+			var d, total = 0, claros = 0;
+			for (var i = 0; i < 50; i++) {
+				var px = Math.round((w - 1) * i / 49), py = Math.round((h - 1) * i / 49);
+				[[px, 0], [px, h - 1], [0, py], [w - 1, py]].forEach(function (p) {
+					d = x.getImageData(p[0], p[1], 1, 1).data; total++; if (d[3] <= 54) { claros++; }
+				});
+			}
+			return claros >= total * 0.3;
+		}
+		if (escudo.campo) {
+			escudo.campo.addEventListener('change', function () {
+				var f = escudo.campo.files && escudo.campo.files[0];
+				escudo.elegido = ''; escudo.ayuda.textContent = AYUDA_ESCUDO; escudo.ayuda.classList.remove('text-danger');
+				var malo = function (t) { escudo.campo.value = ''; escudo.ayuda.textContent = t; escudo.ayuda.classList.add('text-danger'); pintarEscudo(); };
+				if (!f) { pintarEscudo(); return; }
+				if (f.type !== 'image/png') { malo('El escudo debe ser PNG con fondo transparente.'); return; }
+				if (f.size > 4 * 1024 * 1024) { malo('La imagen pesa más de 4 MB: elija otra.'); return; }
+				var url = URL.createObjectURL(f), img = new Image();
+				img.onload = function () {
+					if (!bordeTransparente(img)) { URL.revokeObjectURL(url); malo('Ese PNG tiene fondo de color. Quítele el fondo (por ejemplo con remove.bg) y vuelva a elegirlo.'); return; }
+					escudo.elegido = url; escudo.quitar.value = '0'; pintarEscudo();
+				};
+				img.onerror = function () { URL.revokeObjectURL(url); malo('No se pudo leer la imagen.'); };
+				img.src = url;
+			});
+			escudo.escuela.addEventListener('click', function () {
+				escudo.campo.value = ''; escudo.elegido = '';
+				escudo.quitar.value = escudo.propio ? '1' : '0';
+				escudo.ayuda.textContent = AYUDA_ESCUDO; escudo.ayuda.classList.remove('text-danger');
+				pintarEscudo();
+			});
+		}
+
 		/* Abrir: vacío para registrar, o con los datos de la fila para editar. */
 		function abrir(d) {
 			form.reset();
@@ -374,6 +455,7 @@ require_once "app/views/inc/cabecera.php";
 			limitarFin();
 			mostrarFoto(d.foto || '');
 			ayuda.textContent = editar && d.foto ? 'Elija otra sólo si quiere reemplazar la actual.' : 'Opcional.';
+			if (escudo.campo) { escudo.propio = d.escudo || ''; escudo.quitar.value = '0'; pintarEscudo(); }
 			modal.show();
 		}
 		modalEl.addEventListener('shown.bs.modal', function () {
@@ -440,6 +522,14 @@ require_once "app/views/inc/cabecera.php";
 		.tor-foto__img, .tor-foto__vacio { width: 64px; height: 64px; flex: 0 0 auto; border-radius: 8px; object-fit: cover; border: 1px solid var(--bs-border-color); }
 		.tor-foto__vacio { display: grid; place-items: center; background: var(--bs-tertiary-bg); color: var(--bs-secondary-color); font-size: 1.3rem; }
 		.tor-foto__vacio[hidden], .tor-foto__img[hidden] { display: none; }
+
+		/* El escudo sobre un fondo a cuadros: así se ve si es transparente. */
+		.tor-escudo { display: flex; gap: .75rem; align-items: flex-start; }
+		.tor-escudo__marco { width: 72px; height: 72px; flex: 0 0 auto; border-radius: 8px; border: 1px solid var(--bs-border-color);
+		                     display: grid; place-items: center; overflow: hidden; color: var(--bs-secondary-color); font-size: 1.5rem;
+		                     background: repeating-conic-gradient(#e9ecef 0 25%, #fff 0 50%) 0 0 / 12px 12px; }
+		.tor-escudo__marco img { max-width: 64px; max-height: 64px; object-fit: contain; }
+		.tor-escudo__marco [hidden] { display: none; }
 
 		.tor-fab { position: fixed; right: 1rem; bottom: 1.25rem; z-index: 1030; width: 3.5rem; height: 3.5rem; border-radius: 50%;
 		           font-size: 1.3rem; box-shadow: 0 .4rem 1rem rgba(0,0,0,.25); display: grid; place-items: center; padding: 0; }

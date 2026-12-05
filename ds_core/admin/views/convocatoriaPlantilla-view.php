@@ -3,9 +3,10 @@
 |--------------------------------------------------------------------------
 | Core — Convocatoria
 |--------------------------------------------------------------------------
-| El fondo de la imagen de convocatoria y dónde cae cada texto: torneo,
-| rival, fecha y hora, lugar y la lista de convocados. La imagen se genera en
-| Fútbol › Torneos › Equipos › Convocatoria (migración 107).
+| El fondo de la imagen de convocatoria y dónde cae cada pieza: título,
+| torneo, escudos con «VS» y los nombres, fecha y lugar (tarjetas con
+| icono), la nómina, las indicaciones y el profesor. La imagen se genera en
+| Fútbol › Torneos › Equipos › Convocatoria (migraciones 107 y 109).
 |
 | Mismo editor que la tarjeta de cumpleaños (assets/js/tarjeta-editor.js,
 | con el mapa de campos en data-mapa): se arrastran las cajas sobre el fondo
@@ -13,6 +14,8 @@
 |
 | A diferencia de la tarjeta, el fondo va DETRÁS de las cajas: los textos se
 | dibujan encima de la imagen, no asoman por una ventana.
+|
+| Sin la migración 109 la pantalla enseña sólo las piezas de la 107.
 */
 
 use admin\controllers\coreController;
@@ -53,17 +56,50 @@ require_once __DIR__ . '/inc/layout-top.php';
 <?php else: ?>
 
 <?php
-    /* Áreas del lienzo: [etiqueta, color, mapa de campos]. Las de texto no
-       tienen alto propio: lo da el tamaño de letra («t»). */
-    $areas = [
-        'lista'  => ['Convocados', 'primary', ['x' => 'lista_x', 'y' => 'lista_y', 'w' => 'lista_ancho', 'h' => 'lista_alto']],
-        'torneo' => ['Torneo',     'warning', ['x' => 'torneo_x', 'y' => 'torneo_y', 'w' => 'torneo_ancho', 'h' => null, 't' => 'torneo_tam']],
-        'rival'  => ['Rival',      'danger',  ['x' => 'rival_x', 'y' => 'rival_y', 'w' => 'rival_ancho', 'h' => null, 't' => 'rival_tam']],
-        'fecha'  => ['Fecha y hora', 'success', ['x' => 'fecha_x', 'y' => 'fecha_y', 'w' => 'fecha_ancho', 'h' => null, 't' => 'fecha_tam']],
-        'lugar'  => ['Lugar',      'info',    ['x' => 'lugar_x', 'y' => 'lugar_y', 'w' => 'lugar_ancho', 'h' => null, 't' => 'lugar_tam']],
-    ];
+    $con109 = array_key_exists('escudos_activo', $p);
+
+    /* Áreas del lienzo: [etiqueta, color, mapa de campos, de qué depende
+       que se vea]. Las de texto no tienen alto propio: lo da el tamaño de
+       letra («t»). «si» es el id del campo que la enciende: una casilla, o
+       el texto (vacío = no se dibuja); sin «si», siempre a la vista. */
+    $texto = static fn(string $k, string $etq, string $tono): array =>
+        [$etq, $tono, ['x' => $k . '_x', 'y' => $k . '_y', 'w' => $k . '_ancho', 'h' => null, 't' => $k . '_tam'], $k . '_texto'];
+    $areas = [];
+    if ($con109) {
+        $areas['titulo']    = $texto('titulo', 'Título', 'secondary');
+        $areas['subtitulo'] = $texto('subtitulo', 'Subtítulo', 'secondary');
+    }
+    $areas['torneo'] = $texto('torneo', 'Torneo', 'warning');
+    if ($con109) {
+        $areas['escudol'] = ['Escudo local', 'dark', ['x' => 'escudol_x', 'y' => 'escudol_y', 'w' => 'escudol_ancho', 'h' => 'escudol_alto'], 'escudos_activo'];
+        $areas['escudov'] = ['Escudo rival', 'dark', ['x' => 'escudov_x', 'y' => 'escudov_y', 'w' => 'escudov_ancho', 'h' => 'escudov_alto'], 'escudos_activo'];
+        $areas['vs']      = $texto('vs', 'VS', 'warning');
+        $areas['local']   = $texto('local', 'Nombre local', 'info');
+        $areas['visita']  = $texto('visita', 'Nombre rival', 'info');
+    }
+    $areas['rival'] = $texto('rival', 'Rival (una línea)', 'danger');
+    foreach (['fecha' => 'Fecha y hora', 'lugar' => 'Lugar'] as $k => $etq) {
+        $areas[$k] = $con109
+            ? [$etq, 'success', ['x' => $k . '_x', 'y' => $k . '_y', 'w' => $k . '_ancho', 'h' => $k . '_alto'], $k . '_texto']
+            : $texto($k, $etq, 'success');
+    }
+    $areas['lista'] = ['Convocados', 'primary', ['x' => 'lista_x', 'y' => 'lista_y', 'w' => 'lista_ancho', 'h' => 'lista_alto'], null];
+    if ($con109) {
+        $areas['indic']    = ['Indicaciones', 'secondary', ['x' => 'indic_x', 'y' => 'indic_y', 'w' => 'indic_ancho', 'h' => 'indic_alto'], 'indic_activo'];
+        $areas['profesor'] = $texto('profesor', 'Profesor', 'info');
+        /* En tarjeta, la caja del profesor tiene alto propio (109, bloque 1b). */
+        if (array_key_exists('profesor_alto', $p) && ($p['tarjetas_activo'] ?? 'N') === 'S') {
+            $areas['profesor'][2]['h'] = 'profesor_alto';
+            unset($areas['profesor'][2]['t']);
+        }
+    }
     $mapaJs = [];
     foreach ($areas as $k => [, , $m]) { $mapaJs[$k] = $m; }
+    /* ¿Se ve la pieza con lo guardado? */
+    $visible = static function (?string $si) use ($p): bool {
+        if ($si === null) { return true; }
+        return str_ends_with($si, '_activo') ? ($p[$si] ?? 'N') === 'S' : trim((string)($p[$si] ?? '')) !== '';
+    };
 
     $vistaPrevia = DS_FUTBOL_URL . 'convocatoriaImagen/0/?muestra=1&plantilla=' . (int) $p['plantilla_id']
                  . '&v=' . rawurlencode((string) $p['plantilla_modificado']);
@@ -184,7 +220,7 @@ require_once __DIR__ . '/inc/layout-top.php';
 </div>
 
 <form class="FormularioAjax" method="POST" action="<?php echo APP_URL; ?>ajax/coreAjax.php"
-      enctype="multipart/form-data" autocomplete="off">
+      enctype="multipart/form-data" autocomplete="off" id="formPlantillaConv">
     <input type="hidden" name="modulo_core" value="guardarPlantillaConvocatoria">
     <input type="hidden" name="plantilla_id" value="<?php echo (int) $p['plantilla_id']; ?>">
     <?php echo csrf_campo(); ?>
@@ -205,8 +241,9 @@ require_once __DIR__ . '/inc/layout-top.php';
                         </div>
                     <?php endif; ?>
                     <p class="text-muted small">
-                        Arrastre cada caja para moverla, o su tirador para cambiar el ancho (y el alto en la
-                        lista). La altura de los textos sigue al <strong>tamaño de letra</strong>.
+                        Arrastre cada caja para moverla, o su tirador para cambiar el ancho (y el alto en las
+                        cajas que lo tienen). La altura de los textos sigue al <strong>tamaño de letra</strong>.
+                        Las piezas apagadas o con el texto vacío no se ven aquí ni en la imagen.
                     </p>
 
                     <div id="lienzo" data-mapa="<?php echo $e(json_encode($mapaJs)); ?>" data-entrada="plantilla_fondo"
@@ -216,8 +253,9 @@ require_once __DIR__ . '/inc/layout-top.php';
                              src="<?php echo $p['fondo_existe'] ? $e($urlFondo($p['plantilla_archivo'])) : 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=='; ?>"
                              style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1;">
 
-                        <?php foreach ($areas as $clave => [$etq, $tono, $m]): ?>
-                            <div class="caja-area" data-area="<?php echo $clave; ?>"
+                        <?php foreach ($areas as $clave => [$etq, $tono, $m, $si]): ?>
+                            <div class="caja-area" data-area="<?php echo $clave; ?>" <?php echo $si ? 'data-si="' . $e($si) . '"' : ''; ?>
+                                 <?php echo $visible($si) ? '' : 'hidden'; ?>
                                  style="position:absolute; box-sizing:border-box; border:2px solid var(--bs-<?php echo $tono; ?>);
                                         background:rgb(from var(--bs-<?php echo $tono; ?>) r g b / .22); cursor:move; z-index:2;
                                         left:<?php echo (float) $p[$m['x']]; ?>%; top:<?php echo (float) $p[$m['y']]; ?>%;
@@ -251,7 +289,8 @@ require_once __DIR__ . '/inc/layout-top.php';
                          style="width:100%; height:auto; border-radius:8px; background:var(--bs-tertiary-bg);">
                     <p class="text-muted small mt-2 mb-0">
                         Con datos de ejemplo (ningún alumno real) y lo <strong>guardado</strong>: guarde para ver los cambios.
-                        El pie es el de <strong>Core › Organización</strong>, el mismo de los recibos.
+                        El escudo de su equipo es el logo de <strong>Core › Organización</strong> (o el de la sede);
+                        el del rival se sube al generar la convocatoria. El pie es el de los recibos.
                     </p>
                 </div>
             </div>
@@ -274,7 +313,7 @@ require_once __DIR__ . '/inc/layout-top.php';
                         <div class="form-text">
                             La imagen completa del cartel, con el espacio libre donde irán los textos.
                             PNG o JPG de hasta 8 MB; se guarda optimizada a 2160 px de ancho como máximo.
-                            Lo ideal: 1080 × 1350 (vertical de redes) o 1080 × 1920 (estado de WhatsApp).
+                            Lo ideal: 1080 × 1350 o 1080 × 1440 (vertical de redes) o 1080 × 1920 (estado de WhatsApp).
                         </div>
                     </div>
 
@@ -282,10 +321,9 @@ require_once __DIR__ . '/inc/layout-top.php';
                         <input type="hidden" name="mayusculas" value="0">
                         <input class="form-check-input" type="checkbox" role="switch" id="mayusculas" name="mayusculas" value="1"
                                <?php echo $p['mayusculas'] === 'S' ? 'checked' : ''; ?> <?php echo $dis; ?>>
-                        <label class="form-check-label" for="mayusculas">Todo en MAYÚSCULAS</label>
+                        <label class="form-check-label" for="mayusculas">Títulos, nombres y nómina en MAYÚSCULAS</label>
+                        <div class="form-text">El dato de las tarjetas, las indicaciones y el profesor van como se escriben.</div>
                     </div>
-
-                    <hr>
 
                     <?php
                     /* Un campo de porcentaje, sincronizado con su caja del lienzo. */
@@ -308,61 +346,194 @@ require_once __DIR__ . '/inc/layout-top.php';
                                    value="<?php echo htmlspecialchars((string) $p[$campo], ENT_QUOTES, 'UTF-8'); ?>" <?php echo $dis; ?>>
                         </div>
                     <?php };
-                    ?>
-
-                    <h6 class="fw-bold mt-2"><span class="badge text-bg-primary me-1">&nbsp;</span>Convocados</h6>
-                    <div class="row g-2 mb-2">
-                        <?php $pct('lista_x', 'Izquierda', 'lista'); $pct('lista_y', 'Arriba', 'lista');
-                              $pct('lista_ancho', 'Ancho', 'lista', 1); $pct('lista_alto', 'Alto', 'lista', 1);
-                              $pct('lista_tam', 'Letra máx.', 'lista', 0.5, 20); $color('lista_color'); ?>
+                    /* Un color que puede faltar (franja, recuadro): casilla + color. */
+                    $colorOpc = static function (string $campo, string $etq, string $porDefecto) use ($p, $dis): void {
+                        $usa = preg_match('/^#[0-9A-Fa-f]{6}$/', (string) $p[$campo]) === 1; ?>
+                        <div class="col-12 col-sm-6">
+                            <div class="d-flex align-items-center gap-2">
+                                <div class="form-check form-switch m-0">
+                                    <input type="hidden" name="<?php echo $campo; ?>_usar" value="0">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="<?php echo $campo; ?>_usar"
+                                           name="<?php echo $campo; ?>_usar" value="1" <?php echo $usa ? 'checked' : ''; ?> <?php echo $dis; ?>>
+                                    <label class="form-check-label small" for="<?php echo $campo; ?>_usar"><?php echo $etq; ?></label>
+                                </div>
+                                <input type="color" class="form-control form-control-sm form-control-color" aria-label="Color: <?php echo $etq; ?>"
+                                       id="<?php echo $campo; ?>" name="<?php echo $campo; ?>"
+                                       value="<?php echo htmlspecialchars($usa ? (string) $p[$campo] : $porDefecto, ENT_QUOTES, 'UTF-8'); ?>" <?php echo $dis; ?>>
+                            </div>
+                        </div>
+                    <?php };
+                    $interruptor = static function (string $campo, string $etq, string $ayuda = '') use ($p, $dis): void { ?>
+                        <div class="form-check form-switch mb-2">
+                            <input type="hidden" name="<?php echo $campo; ?>" value="0">
+                            <input class="form-check-input" type="checkbox" role="switch" id="<?php echo $campo; ?>" name="<?php echo $campo; ?>" value="1"
+                                   <?php echo ($p[$campo] ?? 'N') === 'S' ? 'checked' : ''; ?> <?php echo $dis; ?>>
+                            <label class="form-check-label" for="<?php echo $campo; ?>"><?php echo $etq; ?></label>
+                            <?php if ($ayuda !== ''): ?><div class="form-text"><?php echo $ayuda; ?></div><?php endif; ?>
+                        </div>
+                    <?php };
+                    $alinear = static function (string $k) use ($p, $dis): void { ?>
                         <div class="col-6 col-sm-3">
-                            <label for="lista_columnas" class="form-label small mb-1">Columnas</label>
-                            <select class="form-select form-select-sm" id="lista_columnas" name="lista_columnas" <?php echo $dis; ?>>
-                                <?php foreach ([0 => 'Automático', 1 => '1', 2 => '2', 3 => '3'] as $v => $t): ?>
-                                    <option value="<?php echo $v; ?>" <?php echo (int) $p['lista_columnas'] === $v ? 'selected' : ''; ?>><?php echo $t; ?></option>
+                            <label for="<?php echo $k; ?>_alinea" class="form-label small mb-1">Alineación</label>
+                            <select class="form-select form-select-sm" id="<?php echo $k; ?>_alinea" name="<?php echo $k; ?>_alinea" <?php echo $dis; ?>>
+                                <?php foreach (['I' => 'Izquierda', 'C' => 'Centro', 'D' => 'Derecha'] as $v => $t): ?>
+                                    <option value="<?php echo $v; ?>" <?php echo $p[$k . '_alinea'] === $v ? 'selected' : ''; ?>><?php echo $t; ?></option>
                                 <?php endforeach; ?>
                             </select>
                         </div>
-                        <div class="col-6 col-sm-3 d-flex align-items-end">
-                            <div class="form-check mb-1">
-                                <input type="hidden" name="lista_numerar" value="0">
-                                <input class="form-check-input" type="checkbox" id="lista_numerar" name="lista_numerar" value="1"
-                                       <?php echo $p['lista_numerar'] === 'S' ? 'checked' : ''; ?> <?php echo $dis; ?>>
-                                <label class="form-check-label small" for="lista_numerar">Numerar</label>
-                            </div>
+                    <?php };
+                    $campoTexto = static function (string $campo, string $etq, int $max, string $ph = '', string $col = 'col-12 col-sm-6') use ($p, $dis, $e): void { ?>
+                        <div class="<?php echo $col; ?>">
+                            <label for="<?php echo $campo; ?>" class="form-label small mb-1"><?php echo $etq; ?></label>
+                            <input type="text" class="form-control form-control-sm" id="<?php echo $campo; ?>" name="<?php echo $campo; ?>"
+                                   value="<?php echo $e($p[$campo]); ?>" maxlength="<?php echo $max; ?>"
+                                   placeholder="<?php echo $e($ph); ?>" <?php echo $dis; ?>>
                         </div>
-                    </div>
-                    <div class="form-text mb-2">
-                        La letra se reduce sola y la lista se reparte en columnas según el número de convocados.
-                    </div>
+                    <?php };
+                    /* Un texto de una línea completo: caja, letra, color, alineación y texto. */
+                    $textoUI = static function (string $k, bool $conAlto = false) use ($pct, $color, $alinear, $campoTexto): void {
+                        $pct($k . '_x', 'Izquierda', $k); $pct($k . '_y', 'Arriba', $k);
+                        $pct($k . '_ancho', 'Ancho', $k, 1);
+                        if ($conAlto) { $pct($k . '_alto', 'Alto', $k, 1); }
+                        $pct($k . '_tam', 'Letra', $k, 0.5, 20);
+                        $color($k . '_color');
+                        $alinear($k);
+                        $campoTexto($k . '_texto', 'Texto', 80, coreController::CONV_TEXTOS[$k]);
+                    };
+                    /* Una sección plegable. */
+                    $seccion = static function (string $id, string $tono, string $titulo, bool $abierta = false): void { ?>
+                        <details class="ds-conv-sec border rounded mb-2" id="sec_<?php echo $id; ?>" <?php echo $abierta ? 'open' : ''; ?>>
+                            <summary class="px-3 py-2 fw-semibold"><span class="badge text-bg-<?php echo $tono; ?> me-2">&nbsp;</span><?php echo $titulo; ?></summary>
+                            <div class="px-3 pb-3">
+                    <?php };
+                    $finSeccion = static function (): void { ?></div></details><?php };
+                    ?>
 
-                    <?php
-                    $titulos = ['torneo' => 'Torneo', 'rival' => 'Rival', 'fecha' => 'Fecha y hora', 'lugar' => 'Lugar'];
-                    foreach ($titulos as $k => $titulo): ?>
-                        <h6 class="fw-bold mt-3"><span class="badge text-bg-<?php echo $areas[$k][1]; ?> me-1">&nbsp;</span><?php echo $titulo; ?></h6>
-                        <div class="row g-2 mb-2">
-                            <?php $pct($k . '_x', 'Izquierda', $k); $pct($k . '_y', 'Arriba', $k);
-                                  $pct($k . '_ancho', 'Ancho', $k, 1); $pct($k . '_tam', 'Letra', $k, 0.5, 20); ?>
-                            <?php $color($k . '_color'); ?>
+                    <?php if ($con109): ?>
+                        <?php $seccion('encabezado', 'secondary', 'Encabezado: título, subtítulo y torneo', true); ?>
+                            <p class="small fw-semibold mb-1 mt-2">Título</p>
+                            <div class="row g-2 mb-2"><?php $textoUI('titulo'); ?></div>
+                            <p class="small fw-semibold mb-1">Subtítulo</p>
+                            <div class="row g-2 mb-2"><?php $textoUI('subtitulo'); ?></div>
+                            <p class="small fw-semibold mb-1">Torneo</p>
+                            <div class="row g-2 mb-2"><?php $textoUI('torneo'); $colorOpc('torneo_fondo', 'Franja detrás', '#1E7B34'); ?></div>
+                        <?php $finSeccion(); ?>
+
+                        <?php $seccion('equipos', 'dark', 'Equipos: escudos, VS y nombres'); ?>
+                            <div class="mt-2"><?php $interruptor('escudos_activo', 'Dibujar los escudos',
+                                'El de su equipo es el logo de la sede o de la organización; el del rival se sube al generar. Sin escudo, un círculo con las iniciales.'); ?></div>
+                            <p class="small fw-semibold mb-1">Escudo de su equipo</p>
+                            <div class="row g-2 mb-2"><?php $pct('escudol_x', 'Izquierda', 'escudol'); $pct('escudol_y', 'Arriba', 'escudol');
+                                $pct('escudol_ancho', 'Ancho', 'escudol', 1); $pct('escudol_alto', 'Alto', 'escudol', 1); ?></div>
+                            <p class="small fw-semibold mb-1">Escudo del rival</p>
+                            <div class="row g-2 mb-2"><?php $pct('escudov_x', 'Izquierda', 'escudov'); $pct('escudov_y', 'Arriba', 'escudov');
+                                $pct('escudov_ancho', 'Ancho', 'escudov', 1); $pct('escudov_alto', 'Alto', 'escudov', 1); ?></div>
+                            <p class="small fw-semibold mb-1">«VS» entre los escudos</p>
+                            <div class="row g-2 mb-2"><?php $textoUI('vs'); ?></div>
+                            <p class="small fw-semibold mb-1">Nombre de su equipo (debajo del escudo, hasta dos líneas)</p>
+                            <div class="row g-2 mb-2"><?php $textoUI('local'); ?></div>
+                            <p class="small fw-semibold mb-1">Nombre del rival (debajo del escudo, hasta dos líneas)</p>
+                            <div class="row g-2 mb-2"><?php $textoUI('visita'); ?></div>
+                            <p class="small fw-semibold mb-1">Rival en una línea</p>
+                            <div class="form-text mt-0 mb-1">El «Equipo vs Rival» de la primera versión. Déjelo vacío si usa los escudos.</div>
+                            <div class="row g-2 mb-2"><?php $textoUI('rival'); ?></div>
+                        <?php $finSeccion(); ?>
+
+                        <?php $seccion('tarjetas', 'success', 'Fecha y lugar'); ?>
+                            <div class="mt-2"><?php $interruptor('tarjetas_activo', 'En tarjetas blancas con icono',
+                                'Fecha, lugar, indicaciones y profesor, cada uno en su tarjeta. Apagado, van como texto suelto sobre el fondo.'); ?></div>
+                            <div class="row g-2 mb-2">
+                                <?php $color('tarjeta_fondo', 'Fondo de la tarjeta'); $color('tarjeta_icono', 'Cuadro del icono');
+                                      $color('tarjeta_titulo_color', 'Color del título'); ?>
+                            </div>
+                            <?php foreach (['fecha' => 'Fecha y hora', 'lugar' => 'Lugar'] as $k => $t): ?>
+                                <p class="small fw-semibold mb-1"><?php echo $t; ?></p>
+                                <div class="row g-2 mb-2">
+                                    <?php $textoUI($k, true); $campoTexto($k . '_titulo', 'Título de la tarjeta', 40, '', 'col-12 col-sm-6'); ?>
+                                </div>
+                            <?php endforeach; ?>
+                        <?php $finSeccion(); ?>
+                    <?php else: ?>
+                        <?php foreach (['torneo' => 'Torneo', 'rival' => 'Rival', 'fecha' => 'Fecha y hora', 'lugar' => 'Lugar'] as $k => $t): ?>
+                            <h6 class="fw-bold mt-3"><span class="badge text-bg-<?php echo $areas[$k][1]; ?> me-1">&nbsp;</span><?php echo $t; ?></h6>
+                            <div class="row g-2 mb-2"><?php $textoUI($k); ?></div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+
+                    <?php $seccion('lista', 'primary', 'Convocados', !$con109); ?>
+                        <div class="row g-2 mb-2 mt-1">
+                            <?php $pct('lista_x', 'Izquierda', 'lista'); $pct('lista_y', 'Arriba', 'lista');
+                                  $pct('lista_ancho', 'Ancho', 'lista', 1); $pct('lista_alto', 'Alto', 'lista', 1);
+                                  $pct('lista_tam', 'Letra máx.', 'lista', 0.5, 20); $color('lista_color', 'Nombres'); ?>
+                            <?php if ($con109) { $color('lista_numero_color', 'Números'); } ?>
                             <div class="col-6 col-sm-3">
-                                <label for="<?php echo $k; ?>_alinea" class="form-label small mb-1">Alineación</label>
-                                <select class="form-select form-select-sm" id="<?php echo $k; ?>_alinea" name="<?php echo $k; ?>_alinea" <?php echo $dis; ?>>
-                                    <?php foreach (['I' => 'Izquierda', 'C' => 'Centro', 'D' => 'Derecha'] as $v => $t): ?>
-                                        <option value="<?php echo $v; ?>" <?php echo $p[$k . '_alinea'] === $v ? 'selected' : ''; ?>><?php echo $t; ?></option>
+                                <label for="lista_columnas" class="form-label small mb-1">Columnas</label>
+                                <select class="form-select form-select-sm" id="lista_columnas" name="lista_columnas" <?php echo $dis; ?>>
+                                    <?php foreach ([0 => 'Automático', 1 => '1', 2 => '2', 3 => '3'] as $v => $t): ?>
+                                        <option value="<?php echo $v; ?>" <?php echo (int) $p['lista_columnas'] === $v ? 'selected' : ''; ?>><?php echo $t; ?></option>
                                     <?php endforeach; ?>
                                 </select>
                             </div>
-                            <div class="col-12 col-sm-6">
-                                <label for="<?php echo $k; ?>_texto" class="form-label small mb-1">Texto</label>
-                                <input type="text" class="form-control form-control-sm" id="<?php echo $k; ?>_texto" name="<?php echo $k; ?>_texto"
-                                       value="<?php echo $e($p[$k . '_texto']); ?>" maxlength="80"
-                                       placeholder="<?php echo $e(coreController::CONV_TEXTOS[$k]); ?>" <?php echo $dis; ?>>
+                            <div class="col-6 col-sm-3 d-flex align-items-end">
+                                <div class="form-check mb-1">
+                                    <input type="hidden" name="lista_numerar" value="0">
+                                    <input class="form-check-input" type="checkbox" id="lista_numerar" name="lista_numerar" value="1"
+                                           <?php echo $p['lista_numerar'] === 'S' ? 'checked' : ''; ?> <?php echo $dis; ?>>
+                                    <label class="form-check-label small" for="lista_numerar">Numerar</label>
+                                </div>
                             </div>
+                            <?php if ($con109): ?>
+                                <?php $colorOpc('lista_fondo', 'Recuadro', '#13294B'); $color('lista_titulo_color', 'Título y borde'); ?>
+                                <?php $campoTexto('lista_titulo', 'Título de la nómina', 100, 'Nómina de futbolistas convocados ({n} jugadores)', 'col-12'); ?>
+                            <?php endif; ?>
                         </div>
-                    <?php endforeach; ?>
-                    <div class="form-text mb-3">
+                        <div class="form-text">
+                            La letra se reduce sola y la lista se reparte en columnas según el número de convocados.
+                            <?php if ($con109): ?><code>{n}</code> es el número de convocados.<?php endif; ?>
+                        </div>
+                    <?php $finSeccion(); ?>
+
+                    <?php if ($con109): ?>
+                        <?php $seccion('indic', 'secondary', 'Indicaciones importantes'); ?>
+                            <div class="mt-2"><?php $interruptor('indic_activo', 'Incluir las indicaciones',
+                                'Al generar cada convocatoria se pueden cambiar; aquí van las que salen de entrada.'); ?></div>
+                            <div class="row g-2 mb-2">
+                                <?php $pct('indic_x', 'Izquierda', 'indic'); $pct('indic_y', 'Arriba', 'indic');
+                                      $pct('indic_ancho', 'Ancho', 'indic', 1); $pct('indic_alto', 'Alto', 'indic', 1);
+                                      $pct('indic_tam', 'Letra máx.', 'indic', 0.5, 20); $color('indic_color', 'Texto');
+                                      $color('indic_titulo_color', 'Título'); ?>
+                                <?php $campoTexto('indic_titulo', 'Título', 80, 'Indicaciones importantes'); ?>
+                                <div class="col-12">
+                                    <label for="indic_texto" class="form-label small mb-1">Indicaciones (una por línea)</label>
+                                    <textarea class="form-control form-control-sm" id="indic_texto" name="indic_texto" rows="5"
+                                              maxlength="1200" <?php echo $dis; ?>><?php echo $e($p['indic_texto']); ?></textarea>
+                                    <div class="form-text">
+                                        Hasta <?php echo coreController::CONV_INDIC_LINEAS; ?> líneas de
+                                        <?php echo coreController::CONV_INDIC_LARGO; ?> letras; la viñeta se pone sola.
+                                    </div>
+                                </div>
+                            </div>
+                        <?php $finSeccion(); ?>
+
+                        <?php $seccion('profesor', 'info', 'Profesor a cargo'); ?>
+                            <?php $profEnTarjeta = array_key_exists('profesor_alto', $p); ?>
+                            <div class="row g-2 mb-2 mt-1">
+                                <?php $textoUI('profesor', $profEnTarjeta);
+                                      if ($profEnTarjeta) { $campoTexto('profesor_titulo', 'Título de la tarjeta', 60, 'Profesor a cargo'); } ?>
+                            </div>
+                            <div class="form-text">
+                                <code>{profesor}</code> es el profesor del equipo (Torneos › Equipos); al generar se puede cambiar.
+                                Si el equipo no tiene profesor, no sale.
+                                <?php if ($profEnTarjeta): ?>Con las tarjetas encendidas va en una tarjeta blanca: arriba el título y debajo
+                                    el texto (basta <code>{profesor}</code>); el alto es el de la tarjeta.<?php endif; ?>
+                            </div>
+                        <?php $finSeccion(); ?>
+                    <?php endif; ?>
+
+                    <div class="form-text mb-3 mt-2">
                         En los textos se sustituyen <code>{torneo}</code> <code>{rival}</code> <code>{equipo}</code>
-                        <code>{categoria}</code> <code>{dia}</code> <code>{fecha}</code> <code>{hora}</code> <code>{lugar}</code>.
+                        <code>{categoria}</code> <code>{dia}</code> <code>{fecha}</code> <code>{hora}</code> <code>{lugar}</code>
+                        <?php if ($con109): ?><code>{escuela}</code> <code>{sede}</code> <code>{profesor}</code><?php endif; ?>.
                         Por ejemplo «<code>{dia} {fecha} · {hora}</code>» sale «Sábado 12 de diciembre · 09:30».
                         Un texto vacío no se dibuja.
                     </div>
@@ -399,7 +570,39 @@ require_once __DIR__ . '/inc/layout-top.php';
     </div>
 </form>
 
+<style>
+    .ds-conv-sec > summary { cursor: pointer; list-style: none; }
+    .ds-conv-sec > summary::-webkit-details-marker { display: none; }
+    .ds-conv-sec > summary::after { content: '\f078'; font-family: 'Font Awesome 6 Free'; font-weight: 900; float: right;
+        font-size: .75rem; margin-top: .3rem; transition: transform .15s; }
+    .ds-conv-sec[open] > summary::after { transform: rotate(180deg); }
+    .ds-conv-sec[open] > summary { border-bottom: 1px solid var(--bs-border-color); margin-bottom: .25rem; }
+</style>
+
 <script src="<?php echo ds_recurso('ds_core/assets/js/tarjeta-editor.js'); ?>"></script>
+<script>
+/* Cada caja se ve sólo si su pieza sale en la imagen: la casilla que la
+   enciende o su texto (vacío = no se dibuja). Al tocar una caja del lienzo
+   se abre su sección del ajuste fino. */
+(function () {
+    var lienzo = document.getElementById('lienzo');
+    if (!lienzo) { return; }
+    lienzo.querySelectorAll('.caja-area[data-si]').forEach(function (caja) {
+        var campo = document.getElementById(caja.getAttribute('data-si'));
+        if (!campo) { return; }
+        var ver = function () { caja.hidden = campo.type === 'checkbox' ? !campo.checked : campo.value.trim() === ''; };
+        campo.addEventListener(campo.type === 'checkbox' ? 'change' : 'input', ver);
+    });
+    var seccionDe = { titulo: 'encabezado', subtitulo: 'encabezado', torneo: 'encabezado', escudol: 'equipos', escudov: 'equipos',
+                      vs: 'equipos', local: 'equipos', visita: 'equipos', rival: 'equipos', fecha: 'tarjetas', lugar: 'tarjetas',
+                      lista: 'lista', indic: 'indic', profesor: 'profesor' };
+    lienzo.addEventListener('dblclick', function (e) {
+        var caja = e.target.closest('.caja-area');
+        var sec = caja && document.getElementById('sec_' + seccionDe[caja.getAttribute('data-area')]);
+        if (sec) { sec.open = true; sec.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    });
+})();
+</script>
 
 <?php endif; ?>
 

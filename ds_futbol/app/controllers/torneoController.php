@@ -34,6 +34,37 @@
 			return null;
 		}
 
+		/*----------  Escudo de la escuela en el torneo (migración 109)  ----------*/
+		/*
+		| torneo_escudo vacío = el escudo de la escuela (Core › Organización, o
+		| el de la sede del equipo): así están todos los torneos por defecto.
+		| Si se sube uno en Nuevo/Editar torneo, ése sale en la convocatoria
+		| de los equipos de ese torneo; «Usar el de la escuela» lo quita.
+		|
+		| Sólo PNG con fondo transparente: lo valida y recodifica
+		| lib/convocatoria.php, como el escudo del rival. Sin la 109 el campo
+		| no sale y no se toca la columna.
+		*/
+		private static ?bool $conEscudo = null;
+
+		public function tieneEscudo(): bool{
+			if (self::$conEscudo === null) {
+				self::$conEscudo = $this->ejecutarConsulta("SHOW COLUMNS FROM torneo_torneo LIKE 'torneo_escudo'")->rowCount() === 1;
+			}
+			return self::$conEscudo;
+		}
+
+		/** Hay archivo en el campo del escudo (el navegador manda el campo vacío si no se eligió). */
+		private static function escudoEnviado(): bool{
+			return isset($_FILES['torneo_escudo']) && is_array($_FILES['torneo_escudo'])
+				&& ($_FILES['torneo_escudo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE;
+		}
+
+		/** Alerta de error del escudo, en el formato de las demás. */
+		private static function alertaEscudo(string $texto): string{
+			return json_encode(["tipo"=>"simple", "titulo"=>"Escudo no válido", "texto"=>$texto, "icono"=>"error"]);
+		}
+
 		public function registrarTorneoControlador(){
 			# Almacenando datos#
 			$torneo_nombre		= $this->limpiarCadena($_POST['torneo_nombre']);
@@ -57,7 +88,16 @@
 			}
 			if(($error = $this->validarFechasTorneo($torneo_fechainicio, $torneo_fechafin)) !== null){
 				return $error;
-			}			
+			}
+
+			/* Escudo propio: se valida antes de nada y se escribe justo antes
+			   de registrar (si el afiche falla, no queda un archivo suelto). */
+			$leidoEscudo = null;
+			if($this->tieneEscudo() && self::escudoEnviado()){
+				require_once __DIR__ . '/../lib/convocatoria.php';
+				$leidoEscudo = convocatoria_leer_escudo($_FILES['torneo_escudo']);
+				if(isset($leidoEscudo['error'])){ return self::alertaEscudo($leidoEscudo['error']); }
+			}
 
 			# Directorio de imagenes #
 			$img_dir="../views/imagenes/fotos/torneos/";
@@ -191,8 +231,28 @@
 					"campo_valor"=>date("Y-m-d H:i:s")
 				]
 			];
+			/* Todavía no hay id: el archivo lleva un número al azar en su
+			   lugar, y se borra si el torneo no llega a registrarse. */
+			$escudo = "";
+			if($leidoEscudo !== null){
+				$guardado = convocatoria_escribir_escudo($leidoEscudo['img'], 'torneo', random_int(100000, 999999));
+				if(isset($guardado['error'])){
+					if($foto !== "" && is_file($img_dir.$foto)){ unlink($img_dir.$foto); }
+					return self::alertaEscudo($guardado['error']);
+				}
+				$escudo = $guardado['archivo'];
+			}
+			if($this->tieneEscudo()){
+				$torneo_datos_reg[] = ["campo_nombre"=>"torneo_escudo", "campo_marcador"=>":Escudo", "campo_valor"=>$escudo];
+			}
 
-			$registrar_torneo=$this->guardarDatos("torneo_torneo",$torneo_datos_reg);
+			try {
+				$registrar_torneo=$this->guardarDatos("torneo_torneo",$torneo_datos_reg);
+			} catch (\Throwable $e) {
+				if($escudo !== ""){ convocatoria_borrar_escudo($escudo); }
+				throw $e;
+			}
+			if($registrar_torneo->rowCount()!=1 && $escudo !== ""){ convocatoria_borrar_escudo($escudo); }
 
 			if($registrar_torneo->rowCount()==1){
 				$alerta=[
@@ -278,7 +338,9 @@
 			   inactivos), igual que los que muestra equipoList. Una sola
 			   subconsulta agrupada —usa el índice fk_torneo— en vez de una
 			   consulta por fila; el LEFT JOIN deja a 0 los torneos sin equipos. */
-			$consulta_datos="SELECT t.torneo_id, t.torneo_nombre, t.torneo_ciudad, t.torneo_lugar, t.torneo_foto, t.torneo_fechainicio,
+			/* El escudo propio del torneo, sólo si ya está la columna (109). */
+			$colEscudo = $this->tieneEscudo() ? "t.torneo_escudo" : "'' AS torneo_escudo";
+			$consulta_datos="SELECT t.torneo_id, t.torneo_nombre, t.torneo_ciudad, t.torneo_lugar, t.torneo_foto, $colEscudo, t.torneo_fechainicio,
 									t.torneo_fechafin, t.torneo_organizador, t.torneo_descripcion,
 								COALESCE(eq.total, 0) AS EQUIPOS,
 								CASE WHEN t.torneo_estado='A' THEN 'Activo'
@@ -348,6 +410,7 @@
 					'lugar' => $dec($rows['torneo_lugar']), 'inicio' => $ini !== '0000-00-00' ? $ini : '', 'fin' => $fin !== '0000-00-00' ? $fin : '',
 					'organizador' => $dec($rows['torneo_organizador']), 'descripcion' => $dec($rows['torneo_descripcion']),
 					'foto' => trim((string)$rows['torneo_foto']) !== '' ? APP_URL . 'app/views/imagenes/fotos/torneos/' . rawurlencode($rows['torneo_foto']) : '',
+					'escudo' => convocatoriaController::urlEscudo((string)$rows['torneo_escudo']),
 				], JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') : '';
 
 				$sitio = implode(' · ', array_filter([$h($rows['torneo_ciudad']), $h($rows['torneo_lugar'])], 'strlen'));
@@ -445,6 +508,22 @@
 			}
 			if(($error = $this->validarFechasTorneo($torneo_fechainicio, $torneo_fechafin)) !== null){
 				return $error;
+			}
+
+			/* Escudo propio: uno nuevo lo reemplaza; «Usar el de la escuela»
+			   (torneo_escudo_quitar=1) lo deja vacío. Se valida aquí y se
+			   escribe justo antes de guardar; el anterior se borra sólo si el
+			   torneo se actualiza. */
+			$leidoEscudo = null;
+			$quitarEscudo = false;
+			if($this->tieneEscudo()){
+				require_once __DIR__ . '/../lib/convocatoria.php';
+				if(self::escudoEnviado()){
+					$leidoEscudo = convocatoria_leer_escudo($_FILES['torneo_escudo']);
+					if(isset($leidoEscudo['error'])){ return self::alertaEscudo($leidoEscudo['error']); }
+				}else{
+					$quitarEscudo = ($_POST['torneo_escudo_quitar'] ?? '') === '1';
+				}
 			}
 
 			$torneo_datos_reg=[
@@ -585,14 +664,36 @@
 				];
 			}
 
+			$escudoNuevo = $quitarEscudo ? "" : null;
+			if($leidoEscudo !== null){
+				$guardado = convocatoria_escribir_escudo($leidoEscudo['img'], 'torneo', (int)$torneoid);
+				if(isset($guardado['error'])){ return self::alertaEscudo($guardado['error']); }
+				$escudoNuevo = $guardado['archivo'];
+			}
+			if($escudoNuevo !== null){
+				$torneo_datos_reg[] = ["campo_nombre"=>"torneo_escudo", "campo_marcador"=>":Escudo", "campo_valor"=>$escudoNuevo];
+			}
+
 			$condicion=[
 				"condicion_campo"=>"torneo_id",
 				"condicion_marcador"=>":Torneoid",
 				"condicion_valor"=>$torneoid
 			];
 
-			if($this->actualizarDatos("torneo_torneo",$torneo_datos_reg,$condicion)){					
-				
+			$actualizado = $this->actualizarDatos("torneo_torneo",$torneo_datos_reg,$condicion);
+			if($escudoNuevo !== null){
+				$anterior = (string)($torneo['torneo_escudo'] ?? '');
+				if($actualizado){
+					/* El anterior ya no sirve. */
+					if($anterior !== $escudoNuevo){ convocatoria_borrar_escudo($anterior); }
+				}else{
+					/* No se guardó: sobra el recién subido. */
+					convocatoria_borrar_escudo($escudoNuevo);
+				}
+			}
+
+			if($actualizado){
+
 				$alerta=[
 					"tipo"=>"redireccionar",
 					"url"=>APP_URL.'torneoList/',

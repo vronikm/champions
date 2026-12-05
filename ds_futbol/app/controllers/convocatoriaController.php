@@ -25,14 +25,38 @@
 		{
 			$f = $this->ejecutarConsulta(
 				"SELECT e.equipo_id, e.equipo_torneoid, e.equipo_nombre, e.equipo_categoria, e.equipo_sedeid,
-				        COALESCE(s.sede_nombre, 'Todas las sedes') AS sede_nombre,
-				        t.torneo_nombre, t.torneo_lugar, t.torneo_ciudad
+				        COALESCE(s.sede_nombre, 'Todas las sedes') AS sede_nombre, s.sede_nombre AS sede_propia,
+				        t.torneo_nombre, t.torneo_lugar, t.torneo_ciudad,
+				        COALESCE(emp.empleado_nombre, '') AS profesor
 				   FROM torneo_equipo e
 				   JOIN torneo_torneo t   ON t.torneo_id = e.equipo_torneoid
 				   LEFT JOIN general_sede s ON s.sede_id = e.equipo_sedeid
+				   LEFT JOIN sujeto_empleado emp ON emp.empleado_id = e.equipo_profesorid
 				  WHERE e.equipo_id = :equipo AND e.equipo_estado IN ('A','I')",
 				[':equipo' => $equipoId])->fetch(\PDO::FETCH_ASSOC);
-			return $f ?: null;
+			if (!$f) { return null; }
+			$dec = static fn($v) => html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+			/* El profesor como se lee en un cartel: «Edwin Calderón», no «EDWIN CALDERON». */
+			$f['profesor'] = mb_convert_case(mb_strtolower(trim($dec($f['profesor'])), 'UTF-8'), MB_CASE_TITLE, 'UTF-8');
+			return $f;
+		}
+
+		/** Lo de Core › Organización que usa el cartel: nombre y logo (de la sede o de la organización). */
+		private static function marca(int $sedeId): array
+		{
+			if (!function_exists('ds_logo_ruta')) { require_once DS_HUB_PATH . 'ds_core/inc/organizacion.php'; }
+			$ruta = ds_logo_ruta($sedeId);
+			return [
+				'escuela' => html_entity_decode((string)(ds_organizacion()['escuela_nombre'] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+				'logo'    => $ruta !== '' && is_file($ruta) ? $ruta : null,
+			];
+		}
+
+		/** Las indicaciones limpias (una por línea), la misma regla que el dibujo. */
+		public static function indicacionesLimpias(string $texto): string
+		{
+			require_once __DIR__ . '/../lib/convocatoria.php';
+			return implode("\n", convocatoria_lineas_indicaciones($texto));
 		}
 
 		/**
@@ -215,11 +239,26 @@
 			}
 			if ($nombres === []) { return ['error' => 'Ninguno de los jugadores elegidos es de este equipo.']; }
 
+			/* Profesor e indicaciones: si llegan, los de la pantalla (se pueden
+			   cambiar al generar); si no, los del equipo y los de la plantilla
+			   (null aquí = el dibujo usa los de la plantilla). */
+			$profesor = array_key_exists('profesor', $q) ? self::textoLimpio($q['profesor'], 80) : (string) $equipo['profesor'];
+			$indicaciones = array_key_exists('indicaciones', $q) && is_string($q['indicaciones'])
+				? self::indicacionesLimpias(mb_substr($q['indicaciones'], 0, 2000, 'UTF-8')) : null;
+			$marca = self::marca((int) $equipo['equipo_sedeid']);
+
 			return [
 				'torneo' => $torneo, 'rival' => $rival, 'lugar' => $lugar,
 				'fecha' => $fecha, 'hora' => $hora,
 				'equipo' => $dec($equipo['equipo_nombre']),
 				'categoria' => $dec($equipo['equipo_categoria']),
+				'escuela' => $marca['escuela'],
+				'sede' => $dec((string)($equipo['sede_propia'] ?? '')),
+				'profesor' => $profesor,
+				'indicaciones' => $indicaciones,
+				/* El escudo propio del torneo (Torneos › Editar) o, si no tiene, el de la escuela. */
+				'escudo_local' => $this->escudoDeTorneo((int) $equipo['equipo_torneoid']) ?? $marca['logo'],
+				'escudo_rival' => $this->escudoDeRival($rival),
 				'jugadores' => $nombres,
 			];
 		}
@@ -237,19 +276,130 @@
 		/** Los rivales en la lista: primero los de este torneo, luego los usados hace poco. */
 		public function rivales(int $torneoId): array
 		{
+			$sql = "SELECT rival_id AS id, rival_nombre AS nombre, rival_usos AS usos, %s AS escudo,
+			               (rival_ultimo_torneoid = :torneo) AS deEsteTorneo
+			          FROM torneo_rival
+			         WHERE rival_estado = 'A'
+			         ORDER BY deEsteTorneo DESC, rival_ultimo DESC, rival_nombre
+			         LIMIT 500";
 			try {
-				return $this->ejecutarConsulta(
-					"SELECT rival_id AS id, rival_nombre AS nombre, rival_usos AS usos,
-					        (rival_ultimo_torneoid = :torneo) AS deEsteTorneo
-					   FROM torneo_rival
-					  WHERE rival_estado = 'A'
-					  ORDER BY deEsteTorneo DESC, rival_ultimo DESC, rival_nombre
-					  LIMIT 500",
-					[':torneo' => $torneoId])->fetchAll(\PDO::FETCH_ASSOC);
+				$filas = $this->ejecutarConsulta(sprintf($sql, 'rival_escudo'), [':torneo' => $torneoId])->fetchAll(\PDO::FETCH_ASSOC);
 			} catch (\Throwable $e) {
-				/* Sin la migración 108 el campo sigue funcionando como texto libre. */
-				return [];
+				try {
+					/* Sin la migración 109: la lista, sin escudos. */
+					$filas = $this->ejecutarConsulta(sprintf($sql, "''"), [':torneo' => $torneoId])->fetchAll(\PDO::FETCH_ASSOC);
+				} catch (\Throwable $e2) {
+					/* Sin la migración 108 el campo sigue funcionando como texto libre. */
+					return [];
+				}
 			}
+			foreach ($filas as &$f) { $f['escudo'] = self::urlEscudo((string) $f['escudo']); }
+			return $filas;
+		}
+
+		/*--------------------------------------------------------------
+		| Escudo del rival (migración 109). Se sube desde la pantalla de
+		| la convocatoria y queda con el rival para la próxima vez. PNG con
+		| fondo transparente: lo valida y recodifica lib/convocatoria.php
+		| (convocatoria_leer_escudo), igual que el escudo de un torneo.
+		*/
+
+		/** URL pública de un escudo guardado, o '' si no hay archivo. */
+		public static function urlEscudo(string $archivo): string
+		{
+			require_once __DIR__ . '/../lib/convocatoria.php';
+			$ruta = convocatoria_ruta_escudo($archivo);
+			return $ruta !== null ? APP_URL . 'app/views/imagenes/convocatorias/escudos/' . $archivo . '?v=' . filemtime($ruta) : '';
+		}
+
+		/** La ruta del escudo propio del torneo, o null (entonces va el de la escuela). */
+		public function escudoDeTorneo(int $torneoId): ?string
+		{
+			try {
+				$archivo = (string) $this->ejecutarConsulta(
+					"SELECT torneo_escudo FROM torneo_torneo WHERE torneo_id = :t", [':t' => $torneoId])->fetchColumn();
+			} catch (\Throwable $e) {
+				return null;   /* sin la 109 */
+			}
+			require_once __DIR__ . '/../lib/convocatoria.php';
+			return convocatoria_ruta_escudo($archivo);
+		}
+
+		/** La ruta del escudo de un rival por su nombre (sin mayúsculas ni tildes, como la clave única), o null. */
+		public function escudoDeRival(string $nombre): ?string
+		{
+			if ($nombre === '') { return null; }
+			try {
+				$archivo = (string) $this->ejecutarConsulta(
+					"SELECT rival_escudo FROM torneo_rival WHERE rival_nombre = :n LIMIT 1", [':n' => $nombre])->fetchColumn();
+			} catch (\Throwable $e) {
+				return null;   /* sin la 109 */
+			}
+			require_once __DIR__ . '/../lib/convocatoria.php';
+			return convocatoria_ruta_escudo($archivo);
+		}
+
+		/**
+		 * Sube el escudo de un rival (op «subir_escudo_rival», permiso de
+		 * crear en Torneos). Si el rival no está en la lista todavía, se
+		 * agrega (sin sumarle un uso: eso pasa al generar).
+		 */
+		public function subirEscudoRival(): string
+		{
+			$nombre = self::textoLimpio($_POST['rival'] ?? '', 60);
+			$torneo = (int)($_POST['torneo_id'] ?? 0);
+			if (mb_strlen($nombre, 'UTF-8') < 2) {
+				return $this->respuesta(false, ['texto' => 'Escriba primero el nombre del rival.'], 400);
+			}
+			if ($torneo <= 0 || $this->ejecutarConsulta("SELECT 1 FROM torneo_torneo WHERE torneo_id = :t", [':t' => $torneo])->rowCount() !== 1) {
+				return $this->respuesta(false, ['texto' => 'El torneo no existe.'], 400);
+			}
+			/* Se valida la imagen ANTES de tocar la base: una rechazada no crea el rival. */
+			require_once __DIR__ . '/../lib/convocatoria.php';
+			$leido = convocatoria_leer_escudo(is_array($_FILES['escudo'] ?? null) ? $_FILES['escudo'] : []);
+			if (isset($leido['error'])) {
+				return $this->respuesta(false, ['texto' => $leido['error']], 400);
+			}
+
+			try {
+				/* El rival: el que ya está (sin distinguir mayúsculas ni tildes) o uno nuevo. */
+				$this->ejecutarConsulta(
+					"INSERT INTO torneo_rival (rival_nombre, rival_usos, rival_ultimo_torneoid, rival_ultimo, rival_estado, rival_usuarioid)
+					 VALUES (:n, 0, :t, NOW(), 'A', :u)
+					 ON DUPLICATE KEY UPDATE rival_estado = 'A'",
+					[':n' => $nombre, ':t' => $torneo, ':u' => usuario_actual_id() ?: null]);
+				$r = $this->ejecutarConsulta("SELECT rival_id, rival_nombre, rival_escudo FROM torneo_rival WHERE rival_nombre = :n",
+					[':n' => $nombre])->fetch(\PDO::FETCH_ASSOC);
+			} catch (\Throwable $e) {
+				imagedestroy($leido['img']);
+				return $this->respuesta(false, ['texto' => 'No se pudo guardar el escudo. ¿Se aplicó la migración 109?'], 500);
+			}
+
+			$guardado = convocatoria_escribir_escudo($leido['img'], 'rival', (int) $r['rival_id']);
+			if (isset($guardado['error'])) {
+				return $this->respuesta(false, ['texto' => $guardado['error']], 500);
+			}
+			$this->ejecutarConsulta("UPDATE torneo_rival SET rival_escudo = :a WHERE rival_id = :id",
+				[':a' => $guardado['archivo'], ':id' => (int) $r['rival_id']]);
+			/* El anterior ya no sirve. */
+			if ((string) $r['rival_escudo'] !== $guardado['archivo']) { convocatoria_borrar_escudo((string) $r['rival_escudo']); }
+
+			return $this->respuesta(true, ['rival' => ['id' => (int) $r['rival_id'], 'nombre' => $r['rival_nombre'],
+				'escudo' => self::urlEscudo($guardado['archivo'])]]);
+		}
+
+		/** Quita el escudo de un rival (op «quitar_escudo_rival», permiso de eliminar en Torneos). */
+		public function quitarEscudoRival(): string
+		{
+			$id = (int)($_POST['rival_id'] ?? 0);
+			$r = $id > 0 ? $this->ejecutarConsulta("SELECT rival_escudo FROM torneo_rival WHERE rival_id = :id", [':id' => $id])->fetch(\PDO::FETCH_ASSOC) : false;
+			if (!$r) {
+				return $this->respuesta(false, ['texto' => 'El rival no existe.'], 404);
+			}
+			$this->ejecutarConsulta("UPDATE torneo_rival SET rival_escudo = '' WHERE rival_id = :id", [':id' => $id]);
+			require_once __DIR__ . '/../lib/convocatoria.php';
+			convocatoria_borrar_escudo((string) $r['rival_escudo']);
+			return $this->respuesta(true);
 		}
 
 		/** Respuesta JSON del endpoint de rivales. */
@@ -310,11 +460,16 @@
 			      'Joaquín Flores', 'Martín Guerrero', 'Nicolás Herrera', 'Gael Intriago', 'Dylan Jaramillo',
 			      'Lucas Loor', 'Matías Morales', 'Benjamín Nieto', 'Samuel Ortiz', 'Daniel Paredes',
 			      'Alejandro Quiroz', 'Julián Romero', 'Leonardo Salazar'];
+			$marca = self::marca(0);
 			return [
-				'torneo' => 'Copa Ejemplo 2027', 'rival' => 'Club Rival',
+				'torneo' => 'Copa Ejemplo 2027', 'rival' => 'Club Rival Fútbol Club',
 				'lugar' => 'Estadio Municipal, cancha 2',
 				'fecha' => date('Y-m-d', strtotime('next saturday')), 'hora' => '09:30',
-				'equipo' => 'Sendero de Campeones', 'categoria' => '2015',
+				'equipo' => $marca['escuela'] !== '' ? $marca['escuela'] : 'Sendero de Campeones', 'categoria' => '2015',
+				'escuela' => $marca['escuela'], 'sede' => 'Sede principal',
+				/* Un profesor inventado; las indicaciones, las de la plantilla. */
+				'profesor' => 'Profesor de Ejemplo', 'indicaciones' => null,
+				'escudo_local' => $marca['logo'], 'escudo_rival' => null,
 				/* Con posición y, cada cuarto, sin ella: así se ven los dos casos. */
 				'jugadores' => array_map(static fn($nom, $i) => ['nombre' => $nom,
 					'posicion' => $i % 4 === 3 ? '' : ['Portero', 'Defensa', 'Centrocampista', 'Delantero'][$i % 4]], $n, array_keys($n)),

@@ -19,6 +19,8 @@
 		case 'registrar_rival': echo $insConv->registrarRival(); break;
 		case 'eliminar_rival':  echo $insConv->eliminarRival();  break;
 		case 'actualizar_posicion': echo $insConv->actualizarPosicion(); break;
+		case 'subir_escudo_rival':  echo $insConv->subirEscudoRival();  break;
+		case 'quitar_escudo_rival': echo $insConv->quitarEscudoRival(); break;
 		default:
 			http_response_code(400);
 			echo json_encode(['ok' => false, 'texto' => 'Operación no válida.'], JSON_UNESCAPED_UNICODE);

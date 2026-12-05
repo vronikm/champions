@@ -3447,13 +3447,69 @@ class coreController
         'pie_activo', 'pie_fondo', 'pie_color',
     ];
 
-    /** Los textos y su plantilla por defecto (la de la migración 107). */
-    public const CONV_TEXTOS = [
-        'torneo' => 'Torneo {torneo}',
-        'rival'  => '{equipo} vs {rival}',
-        'fecha'  => '{dia} {fecha} · {hora}',
-        'lugar'  => '{lugar}',
+    /** Las de la migración 109 (cartel «oficial de partido»). */
+    private const CONV_COLUMNAS_109 = [
+        'titulo_x', 'titulo_y', 'titulo_ancho', 'titulo_tam', 'titulo_color', 'titulo_alinea', 'titulo_texto',
+        'subtitulo_x', 'subtitulo_y', 'subtitulo_ancho', 'subtitulo_tam', 'subtitulo_color', 'subtitulo_alinea', 'subtitulo_texto',
+        'torneo_fondo',
+        'escudos_activo', 'escudol_x', 'escudol_y', 'escudol_ancho', 'escudol_alto',
+        'escudov_x', 'escudov_y', 'escudov_ancho', 'escudov_alto',
+        'vs_x', 'vs_y', 'vs_ancho', 'vs_tam', 'vs_color', 'vs_alinea', 'vs_texto',
+        'local_x', 'local_y', 'local_ancho', 'local_tam', 'local_color', 'local_alinea', 'local_texto',
+        'visita_x', 'visita_y', 'visita_ancho', 'visita_tam', 'visita_color', 'visita_alinea', 'visita_texto',
+        'tarjetas_activo', 'tarjeta_fondo', 'tarjeta_icono', 'tarjeta_titulo_color',
+        'fecha_alto', 'fecha_titulo', 'lugar_alto', 'lugar_titulo',
+        'lista_fondo', 'lista_titulo', 'lista_titulo_color', 'lista_numero_color',
+        'indic_activo', 'indic_x', 'indic_y', 'indic_ancho', 'indic_alto', 'indic_tam', 'indic_color',
+        'indic_titulo', 'indic_titulo_color', 'indic_texto',
+        'profesor_x', 'profesor_y', 'profesor_ancho', 'profesor_tam', 'profesor_color', 'profesor_alinea', 'profesor_texto',
     ];
+
+    /** Máximo de indicaciones y de letras por indicación (se ven en un cartel). */
+    public const CONV_INDIC_LINEAS = 8;
+    public const CONV_INDIC_LARGO  = 140;
+
+    /**
+     * Las columnas de diseño que tiene ESTA fila: sin la migración 109 en
+     * la base, sólo las de la 107 (así Core sigue guardando).
+     */
+    private function columnasConvocatoria(array $fila): array
+    {
+        if (!array_key_exists('escudos_activo', $fila)) { return self::CONV_COLUMNAS; }
+        return array_merge(self::CONV_COLUMNAS, self::CONV_COLUMNAS_109,
+            /* Las del bloque 1b, si ya están. */
+            array_key_exists('profesor_alto', $fila) ? ['profesor_alto', 'profesor_titulo'] : []);
+    }
+
+    /**
+     * Los textos de una línea (caja, letra, color, alineación y texto) y su
+     * plantilla por defecto. Los cuatro primeros son de la 107; el resto, de
+     * la 109.
+     */
+    public const CONV_TEXTOS = [
+        'torneo'    => 'Torneo {torneo}',
+        'rival'     => '{equipo} vs {rival}',
+        'fecha'     => '{dia} {fecha} · {hora}',
+        'lugar'     => '{lugar}',
+        'titulo'    => 'Convocatoria',
+        'subtitulo' => 'Oficial de partido',
+        'vs'        => 'VS',
+        'local'     => '{equipo}',
+        'visita'    => '{rival}',
+        'profesor'  => '{profesor} – Profesor encargado',
+    ];
+
+    /**
+     * Las indicaciones tal como se guardan: una por línea, sin caracteres de
+     * control ni viñetas escritas a mano, como mucho CONV_INDIC_LINEAS de
+     * CONV_INDIC_LARGO letras. La usa también la pantalla de la convocatoria.
+     */
+    public static function indicacionesLimpias(string $texto): string
+    {
+        /* La misma regla que el dibujo (Fútbol): un solo sitio. */
+        require_once DS_HUB_PATH . 'ds_futbol/app/lib/convocatoria.php';
+        return implode("\n", convocatoria_lineas_indicaciones($texto));
+    }
 
     /** Los fondos viven con las imágenes de Fútbol, que es quien dibuja. */
     private function carpetaConvocatoria(): string
@@ -3618,7 +3674,52 @@ class coreController
             'pie_fondo'      => $col('pie_fondo'),
             'pie_color'      => $col('pie_color'),
         ];
+        $txt = static function (string $c, int $max) use ($actual): string {
+            $t = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string)($_POST[$c] ?? $actual[$c])) ?? '';
+            return mb_substr(trim($t), 0, $max, 'UTF-8');
+        };
+
+        if (array_key_exists('escudos_activo', $actual)) {
+            /* Un color que puede faltar (franja, recuadro): con su casilla
+               «…_usar» apagada se guarda vacío y no se dibuja. */
+            $colOpc = static fn(string $c): string =>
+                (($_POST[$c . '_usar'] ?? '') === '1') ? ($col($c) !== '' ? $col($c) : '#13294B') : '';
+            $m += [
+                'torneo_fondo'         => $colOpc('torneo_fondo'),
+                'escudos_activo'       => $sn('escudos_activo'),
+                'tarjetas_activo'      => $sn('tarjetas_activo'),
+                'tarjeta_fondo'        => $col('tarjeta_fondo'),
+                'tarjeta_icono'        => $col('tarjeta_icono'),
+                'tarjeta_titulo_color' => $col('tarjeta_titulo_color'),
+                'fecha_alto'           => $num('fecha_alto', 1, 100),
+                'fecha_titulo'         => $txt('fecha_titulo', 40),
+                'lugar_alto'           => $num('lugar_alto', 1, 100),
+                'lugar_titulo'         => $txt('lugar_titulo', 40),
+                'lista_fondo'          => $colOpc('lista_fondo'),
+                'lista_titulo'         => $txt('lista_titulo', 100),
+                'lista_titulo_color'   => $col('lista_titulo_color'),
+                'lista_numero_color'   => $col('lista_numero_color'),
+                'indic_activo'         => $sn('indic_activo'),
+                'indic_x'              => $num('indic_x', 0, 100),
+                'indic_y'              => $num('indic_y', 0, 100),
+                'indic_ancho'          => $num('indic_ancho', 1, 100),
+                'indic_alto'           => $num('indic_alto', 1, 100),
+                'indic_tam'            => $num('indic_tam', 0.5, 20),
+                'indic_color'          => $col('indic_color'),
+                'indic_titulo'         => $txt('indic_titulo', 80),
+                'indic_titulo_color'   => $col('indic_titulo_color'),
+                'indic_texto'          => self::indicacionesLimpias((string)($_POST['indic_texto'] ?? $actual['indic_texto'])),
+            ];
+            foreach (['escudol', 'escudov'] as $k) {
+                $m[$k . '_x']     = $num($k . '_x', 0, 100);
+                $m[$k . '_y']     = $num($k . '_y', 0, 100);
+                $m[$k . '_ancho'] = $num($k . '_ancho', 1, 100);
+                $m[$k . '_alto']  = $num($k . '_alto', 1, 100);
+            }
+        }
+
         foreach (self::CONV_TEXTOS as $k => $porDefecto) {
+            if (!array_key_exists($k . '_x', $actual)) { continue; }   /* sin la 109 */
             $m[$k . '_x']      = $num($k . '_x', 0, 100);
             $m[$k . '_y']      = $num($k . '_y', 0, 100);
             $m[$k . '_ancho']  = $num($k . '_ancho', 1, 100);
@@ -3629,6 +3730,11 @@ class coreController
                ese texto, así que se respeta. */
             $t = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string)($_POST[$k . '_texto'] ?? $actual[$k . '_texto'])) ?? '';
             $m[$k . '_texto']  = mb_substr(trim($t), 0, 80, 'UTF-8');
+        }
+        /* Profesor en tarjeta (109, bloque 1b): alto de la caja y título. */
+        if (array_key_exists('profesor_alto', $actual)) {
+            $m['profesor_alto']   = $num('profesor_alto', 1, 100);
+            $m['profesor_titulo'] = $txt('profesor_titulo', 60);
         }
         return $m;
     }
@@ -3663,7 +3769,7 @@ class coreController
         }
 
         /* Los nombres de columna salen de CONV_COLUMNAS, nunca del POST. */
-        $cols = self::CONV_COLUMNAS;
+        $cols = $this->columnasConvocatoria($base);
         $par  = [':nombre' => $nombre, ':archivo' => $subido['archivo'], ':usr' => usuario_actual_id()];
         foreach ($cols as $c) { $par[':' . $c] = $base[$c]; }
 
@@ -3792,7 +3898,7 @@ class coreController
         $m = $this->medidasConvocatoria($actual);
         $set = [];
         $par = [':id' => $id, ':nombre' => $nombre, ':archivo' => $archivo, ':usr' => usuario_actual_id()];
-        foreach (self::CONV_COLUMNAS as $c) { $set[] = $c . ' = :' . $c; $par[':' . $c] = $m[$c]; }
+        foreach ($this->columnasConvocatoria($actual) as $c) { $set[] = $c . ' = :' . $c; $par[':' . $c] = $m[$c]; }
 
         $n = $this->escribir(
             "UPDATE convocatoria_plantilla SET plantilla_nombre = :nombre, plantilla_archivo = :archivo, "

@@ -54,6 +54,15 @@
 		return trim(preg_replace('/\s+/u', ' ', $t) ?? '');
 	};
 
+	/* Lo que pide la plantilla activa (migración 109): escudos, profesor e
+	   indicaciones. Sin la 109 o con la pieza apagada, el campo no sale. */
+	$conEscudos  = $plantilla !== null && ($plantilla['escudos_activo'] ?? 'N') === 'S';
+	$conProfesor = $plantilla !== null && isset($plantilla['profesor_x']) && trim((string)$plantilla['profesor_texto']) !== '';
+	$conIndic    = $plantilla !== null && ($plantilla['indic_activo'] ?? 'N') === 'S';
+	$indicBase   = $conIndic ? convocatoriaController::indicacionesLimpias((string)$plantilla['indic_texto']) : '';
+	$escudoSubir = $conEscudos && $rivalGuardar;
+	$escudoQuitar = $conEscudos && $rivalQuitar;
+
 	$tituloVista = 'Convocatoria';
 	$extras      = array (0 => 'swal',);
 	require_once "app/views/inc/cabecera.php";
@@ -142,6 +151,27 @@
 										<div class="ds-rival__chips" id="rivalChips"></div>
 									</div>
 									<div class="form-text" id="rivalAyuda" aria-live="polite"></div>
+									<?php if ($conEscudos): ?>
+										<?php /* Escudo del rival: queda guardado con él (torneo_rival.rival_escudo).
+										         El de nuestro equipo es el logo de Core › Organización. */ ?>
+										<div class="ds-escudo" id="escudoRival" hidden>
+											<span class="ds-escudo__marco" id="escudoMarco"><i class="fas fa-shield-halved" aria-hidden="true"></i></span>
+											<div class="ds-escudo__texto">
+												<span class="d-block fw-semibold small">Escudo del rival</span>
+												<span class="d-block small text-body-secondary" id="escudoAyuda" aria-live="polite"></span>
+											</div>
+											<?php if ($escudoSubir): ?>
+												<label class="btn btn-outline-primary btn-sm ds-escudo__btn mb-0" for="escudoArchivo" id="escudoSubir">
+													<i class="fas fa-upload" aria-hidden="true"></i><span class="ms-1" id="escudoSubirTexto">Subir</span></label>
+												<?php /* Sin «name»: no viaja con el formulario de la imagen. */ ?>
+												<input type="file" class="visually-hidden" id="escudoArchivo" accept="image/png" data-no-invalida>
+											<?php endif; ?>
+											<?php if ($escudoQuitar): ?>
+												<button type="button" class="btn btn-link btn-sm text-danger ds-escudo__btn" id="escudoQuitar" aria-label="Quitar el escudo del rival" title="Quitar el escudo" hidden>
+													<i class="fas fa-trash-can" aria-hidden="true"></i></button>
+											<?php endif; ?>
+										</div>
+									<?php endif; ?>
 								</div>
 								<div class="row g-2 mb-3">
 									<div class="col-7">
@@ -158,8 +188,41 @@
 									<input type="text" class="form-control" id="conv_lugar" name="lugar" maxlength="100" required
 									       value="<?php echo $h($equipo['torneo_lugar']); ?>" placeholder="Estadio, cancha, dirección">
 								</div>
+								<?php if ($conProfesor): ?>
+									<div class="mt-3">
+										<label for="conv_profesor" class="form-label">Profesor a cargo</label>
+										<input type="text" class="form-control" id="conv_profesor" name="profesor" maxlength="80"
+										       autocapitalize="words" value="<?php echo $h($equipo['profesor']); ?>"
+										       placeholder="Nombre del profesor" aria-describedby="profesorAyuda">
+										<div class="form-text" id="profesorAyuda"><?php echo $equipo['profesor'] !== ''
+											? 'El profesor asignado al equipo. Puede cambiarlo para esta imagen.'
+											: 'El equipo no tiene profesor asignado. Si lo deja vacío, la línea no sale.'; ?></div>
+									</div>
+								<?php endif; ?>
 							</div>
 						</div>
+
+						<?php if ($conIndic): ?>
+							<?php /* Indicaciones: salen las de la plantilla (Core › Convocatoria);
+							         lo que se cambie aquí vale para la imagen y se recuerda en
+							         este navegador para el equipo. */ ?>
+							<div class="card mb-3">
+								<div class="card-header d-flex align-items-center justify-content-between gap-2">
+									<h3 class="card-title mb-0"><i class="fas fa-clipboard-list me-2" aria-hidden="true"></i>Indicaciones</h3>
+									<button type="button" class="btn btn-link btn-sm p-0 ms-auto" id="indicRestablecer" hidden>
+										<i class="fas fa-rotate-left me-1" aria-hidden="true"></i>Restablecer</button>
+								</div>
+								<div class="card-body">
+									<label for="conv_indic" class="visually-hidden">Indicaciones importantes</label>
+									<textarea class="form-control ds-conv__indic" id="conv_indic" name="indicaciones" rows="5"
+									          maxlength="1200" aria-describedby="indicAyuda"><?php echo $h($indicBase); ?></textarea>
+									<div class="form-text" id="indicAyuda">
+										Una indicación por línea, hasta 8 (de 140 letras cada una).
+										Si lo deja vacío, el bloque no sale.
+									</div>
+								</div>
+							</div>
+						<?php endif; ?>
 
 						<div class="card mb-3">
 							<div class="card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
@@ -333,6 +396,19 @@
 	.ds-rival__chip { flex-shrink: 0; border: 1px solid var(--bs-border-color); background: var(--bs-body-bg);
 		border-radius: 999px; padding: .4rem .8rem; font-size: .875rem; min-height: 2.25rem; white-space: nowrap; }
 	.ds-rival__chip:hover, .ds-rival__chip:focus-visible { border-color: var(--bs-primary); color: var(--bs-primary); }
+	/* Escudo del rival: miniatura, qué hay y el botón, en una fila que cabe en 360 px. */
+	.ds-escudo { display: flex; align-items: center; gap: .65rem; margin-top: .6rem; padding: .5rem .6rem;
+		border: 1px dashed var(--bs-border-color); border-radius: .5rem; background: var(--bs-tertiary-bg); }
+	.ds-escudo.tiene { border-style: solid; }
+	.ds-escudo__marco { flex-shrink: 0; width: 3rem; height: 3rem; border-radius: .4rem; display: flex; align-items: center;
+		justify-content: center; background: var(--bs-body-bg); color: var(--bs-secondary-color); font-size: 1.3rem; overflow: hidden; }
+	.ds-escudo__marco img { max-width: 100%; max-height: 100%; object-fit: contain; }
+	.ds-escudo__texto { flex: 1; min-width: 0; }
+	.ds-escudo__btn { flex-shrink: 0; min-height: 2.5rem; display: inline-flex; align-items: center; }
+	.ds-escudo.is-cargando { opacity: .6; pointer-events: none; }
+	.ds-rival__mini { flex-shrink: 0; width: 1.5rem; height: 1.5rem; object-fit: contain; }
+	.ds-rival__chip img { width: 1.1rem; height: 1.1rem; object-fit: contain; margin-right: .3rem; vertical-align: -.2rem; }
+	.ds-conv__indic { font-size: 1rem; line-height: 1.45; resize: vertical; min-height: 8rem; }
 	@media (min-width: 992px) { .ds-conv__vista { position: sticky; top: 4.5rem; } }
 	@media (max-width: 575.98px) {
 		/* Los botones al pie, siempre a mano con el pulgar. */
@@ -477,7 +553,7 @@ document.addEventListener('DOMContentLoaded', function () {
 		ayuda: document.getElementById('rivalAyuda'),
 		recientes: document.getElementById('rivalRecientes'),
 		chips: document.getElementById('rivalChips'),
-		datos: <?php echo json_encode(array_map(static fn($r) => ['id' => (int)$r['id'], 'nombre' => $r['nombre'], 'torneo' => (bool)$r['deEsteTorneo']], $rivales), JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP); ?>,
+		datos: <?php echo json_encode(array_map(static fn($r) => ['id' => (int)$r['id'], 'nombre' => $r['nombre'], 'torneo' => (bool)$r['deEsteTorneo'], 'escudo' => (string)($r['escudo'] ?? '')], $rivales), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP); ?>,
 		guardar: <?php echo $rivalGuardar ? 'true' : 'false'; ?>,
 		quitar: <?php echo $rivalQuitar ? 'true' : 'false'; ?>,
 		ajax: <?php echo json_encode(APP_URL . 'app/ajax/convocatoriaAjax.php', JSON_UNESCAPED_SLASHES); ?>,
@@ -511,7 +587,8 @@ document.addEventListener('DOMContentLoaded', function () {
 		var top = rival.datos.slice(0, 8);
 		rival.recientes.hidden = top.length === 0 || rival.input.value.trim() !== '';
 		rival.chips.innerHTML = top.map(function (r) {
-			return '<button type="button" class="ds-rival__chip" data-rival="' + r.id + '">' + esc(r.nombre) + '</button>';
+			return '<button type="button" class="ds-rival__chip" data-rival="' + r.id + '">'
+				+ (r.escudo ? '<img src="' + esc(r.escudo) + '" alt="">' : '') + esc(r.nombre) + '</button>';
 		}).join('');
 	}
 
@@ -544,7 +621,7 @@ document.addEventListener('DOMContentLoaded', function () {
 					+ (rival.guardar ? ' <span class="fw-normal small">(nuevo)</span>' : '') + '</span></li>';
 			}
 			return '<li class="ds-rival__op" role="option" id="rivalOp' + i + '" data-i="' + i + '" aria-selected="false">'
-				+ '<i class="fas fa-shield-halved text-body-secondary" aria-hidden="true"></i>'
+				+ (o.r.escudo ? '<img class="ds-rival__mini" src="' + esc(o.r.escudo) + '" alt="">' : '<i class="fas fa-shield-halved text-body-secondary" aria-hidden="true"></i>')
 				+ '<span class="ds-rival__op-nombre">' + resaltar(o.r.nombre, q) + '</span>'
 				+ (mixto && o.r.torneo ? '<span class="badge text-bg-light border">Este torneo</span>' : '')
 				+ (rival.quitar ? '<button type="button" class="ds-rival__quitar" tabindex="-1" data-quitar="' + o.r.id + '" aria-label="Quitar ' + esc(o.r.nombre) + ' de la lista" title="Quitar de la lista"><i class="fas fa-trash-can" aria-hidden="true"></i></button>' : '')
@@ -574,7 +651,7 @@ document.addEventListener('DOMContentLoaded', function () {
 	}
 
 	rival.input.addEventListener('input', function () {
-		ayudaRival(); pintarChips();
+		ayudaRival(); pintarChips(); pintarEscudo();
 		if (!rival.silencio) { pintarLista(); }
 	});
 	rival.input.addEventListener('focus', function () {
@@ -638,10 +715,113 @@ document.addEventListener('DOMContentLoaded', function () {
 		if (!rival.guardar || nombre.length < 2) { return; }
 		postAjax({ modulo_convocatoria: 'registrar_rival', rival: nombre, torneo_id: rival.torneo }).then(function (r) {
 			if (!r.ok || !r.rival) { return; }
+			var antes = rival.datos.find(function (x) { return x.id === r.rival.id; });
 			rival.datos = rival.datos.filter(function (x) { return x.id !== r.rival.id; });
-			rival.datos.unshift({ id: r.rival.id, nombre: r.rival.nombre, torneo: true });
+			rival.datos.unshift({ id: r.rival.id, nombre: r.rival.nombre, torneo: true, escudo: antes ? antes.escudo : '' });
 			pintarChips(); ayudaRival();
 		});
+	}
+
+	/*==================================================================
+	| Escudo del rival (sólo si la plantilla activa dibuja escudos)
+	|==================================================================
+	| Sale debajo del campo en cuanto hay un nombre. Si el rival ya tiene
+	| escudo se ve la miniatura; si no, en la imagen sale un círculo con
+	| sus iniciales. Al subirlo se guarda con el rival (y el rival en la
+	| lista si era nuevo); el servidor valida y recodifica el archivo.
+	*/
+	var escudo = {
+		caja: document.getElementById('escudoRival'),
+		marco: document.getElementById('escudoMarco'),
+		ayuda: document.getElementById('escudoAyuda'),
+		archivo: document.getElementById('escudoArchivo'),
+		subirTexto: document.getElementById('escudoSubirTexto'),
+		quitar: document.getElementById('escudoQuitar')
+	};
+	function pintarEscudo() {
+		if (!escudo.caja) { return; }
+		var v = rival.input.value.trim();
+		escudo.caja.hidden = v.length < 2;
+		if (escudo.caja.hidden) { return; }
+		var r = rivalExacto(v), url = r && r.escudo ? r.escudo : '';
+		escudo.caja.classList.toggle('tiene', !!url);
+		escudo.marco.innerHTML = url ? '<img src="' + esc(url) + '" alt="Escudo de ' + esc(r.nombre) + '">'
+			: '<i class="fas fa-shield-halved" aria-hidden="true"></i>';
+		escudo.ayuda.textContent = url ? 'Sale en la imagen.'
+			: (escudo.archivo ? 'Sin escudo: salen sus iniciales. Súbalo en PNG con fondo transparente (hasta 4 MB).' : 'Sin escudo: salen sus iniciales.');
+		if (escudo.subirTexto) { escudo.subirTexto.textContent = url ? 'Cambiar' : 'Subir'; }
+		if (escudo.quitar) { escudo.quitar.hidden = !url; }
+	}
+	if (escudo.archivo) {
+		escudo.archivo.addEventListener('change', function () {
+			var f = escudo.archivo.files && escudo.archivo.files[0];
+			escudo.archivo.value = '';
+			var nombre = rival.input.value.replace(/\s+/g, ' ').trim();
+			if (!f || nombre.length < 2) { return; }
+			if (f.size > 4 * 1024 * 1024) { toast.fire({ icon: 'warning', title: 'La imagen pesa más de 4 MB.' }); return; }
+			escudo.caja.classList.add('is-cargando');
+			escudo.ayuda.textContent = 'Subiendo…';
+			postAjax({ modulo_convocatoria: 'subir_escudo_rival', rival: nombre, torneo_id: rival.torneo, escudo: f })
+				.then(function (r) {
+					if (!r.ok || !r.rival) { throw new Error(r.texto || 'No se subió el escudo.'); }
+					var antes = rival.datos.find(function (x) { return x.id === r.rival.id; });
+					rival.datos = rival.datos.filter(function (x) { return x.id !== r.rival.id; });
+					rival.datos.unshift({ id: r.rival.id, nombre: r.rival.nombre, torneo: antes ? antes.torneo : true, escudo: r.rival.escudo });
+					/* El nombre como quedó guardado (puede variar en tildes o mayúsculas). */
+					if (normal(rival.input.value) === normal(r.rival.nombre)) { rival.input.value = r.rival.nombre; }
+					invalidar(); ayudaRival(); pintarChips();
+					toast.fire({ icon: 'success', title: 'Escudo guardado.' });
+				})
+				.catch(function (err) {
+					toast.fire({ icon: 'error', title: (err && err.message && err.message !== 'Failed to fetch') ? err.message : 'No se subió el escudo. Revise la conexión.' });
+				})
+				.finally(function () { escudo.caja.classList.remove('is-cargando'); pintarEscudo(); });
+		});
+	}
+	if (escudo.quitar) {
+		escudo.quitar.addEventListener('click', function () {
+			var r = rivalExacto(rival.input.value);
+			if (!r || !r.escudo) { return; }
+			Swal.fire({
+				icon: 'question', title: '¿Quitar el escudo?',
+				html: 'En la imagen de «<strong>' + esc(r.nombre) + '</strong>» saldrán sus iniciales.',
+				showCancelButton: true, confirmButtonText: 'Quitar', cancelButtonText: 'Cancelar', confirmButtonColor: '#dc3545'
+			}).then(function (res) {
+				if (!res.isConfirmed) { return; }
+				postAjax({ modulo_convocatoria: 'quitar_escudo_rival', rival_id: r.id }).then(function (x) {
+					if (!x.ok) { toast.fire({ icon: 'error', title: x.texto || 'No se quitó el escudo.' }); return; }
+					r.escudo = '';
+					invalidar(); pintarChips(); pintarEscudo();
+				});
+			});
+		});
+	}
+
+	/*==================================================================
+	| Indicaciones: las de la plantilla, editables para esta imagen. Lo
+	| escrito se recuerda en este navegador para este equipo; «Restablecer»
+	| vuelve a las de la plantilla.
+	*/
+	var indic = document.getElementById('conv_indic');
+	if (indic) {
+		var INDIC_BASE = indic.defaultValue;
+		var CLAVE_INDIC = 'ds.convocatoria.indicaciones.<?php echo (int)$equipoId; ?>';
+		var btnRest = document.getElementById('indicRestablecer');
+		var mirarIndic = function () { btnRest.hidden = indic.value.trim() === INDIC_BASE.trim(); };
+		try { var guardadas = localStorage.getItem(CLAVE_INDIC); if (guardadas !== null) { indic.value = guardadas; } } catch (e) { /* modo privado */ }
+		indic.addEventListener('input', function () {
+			invalidar(); mirarIndic();
+			try {
+				if (indic.value.trim() === INDIC_BASE.trim()) { localStorage.removeItem(CLAVE_INDIC); }
+				else { localStorage.setItem(CLAVE_INDIC, indic.value); }
+			} catch (e) { /* modo privado */ }
+		});
+		btnRest.addEventListener('click', function () {
+			indic.value = INDIC_BASE;
+			indic.dispatchEvent(new Event('input', { bubbles: true }));
+			indic.focus();
+		});
+		mirarIndic();
 	}
 
 	function quitarRival(id) {
@@ -748,7 +928,7 @@ document.addEventListener('DOMContentLoaded', function () {
 		filtro.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); filtro.blur(); } });
 	}
 
-	ayudaRival(); pintarChips();
+	ayudaRival(); pintarChips(); pintarEscudo();
 	contar();
 });
 </script>

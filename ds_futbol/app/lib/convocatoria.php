@@ -35,8 +35,16 @@ if (!function_exists('convocatoria_imagen')) {
         $mes  = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
                  'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
+        /* «Torneo {torneo}» con un torneo que ya se llama «Torneo …» (o lo
+           escribieron así en el formulario) no repite la palabra: la que va
+           delante de {torneo} en la plantilla se quita del nombre. */
+        $torneo = trim((string)($d['torneo'] ?? ''));
+        if (preg_match('/(\p{L}+)\s+\{torneo\}/u', $plantilla, $m)) {
+            $torneo = preg_replace('/^' . preg_quote($m[1], '/') . '(?:\s+|$)/iu', '', $torneo, 1) ?? $torneo;
+        }
+
         $t = strtr($plantilla, [
-            '{torneo}'    => (string)($d['torneo'] ?? ''),
+            '{torneo}'    => $torneo,
             '{rival}'     => (string)($d['rival'] ?? ''),
             '{dia}'       => $ts ? mb_convert_case($dias[(int)date('w', $ts)], MB_CASE_TITLE, 'UTF-8') : '',
             '{fecha}'     => $ts ? date('j', $ts) . ' de ' . $mes[(int)date('n', $ts)] : '',

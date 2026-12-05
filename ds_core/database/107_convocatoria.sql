@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS convocatoria_plantilla (
     torneo_tam           DECIMAL(6,3) NOT NULL DEFAULT 4.200,
     torneo_color         CHAR(7)      NOT NULL DEFAULT '#F2C94C',
     torneo_alinea        CHAR(1)      NOT NULL DEFAULT 'C',
-    torneo_texto         VARCHAR(80)  NOT NULL DEFAULT '{torneo}',
+    torneo_texto         VARCHAR(80)  NOT NULL DEFAULT 'Torneo {torneo}',
 
     rival_x              DECIMAL(6,3) NOT NULL DEFAULT 8.000,
     rival_y              DECIMAL(6,3) NOT NULL DEFAULT 31.000,
@@ -114,6 +114,12 @@ INSERT INTO convocatoria_plantilla (plantilla_nombre, plantilla_archivo, plantil
 SELECT 'Convocatoria', 'fondo.png', 'A'
   FROM DUAL
  WHERE NOT EXISTS (SELECT 1 FROM (SELECT 1 FROM convocatoria_plantilla LIMIT 1) AS ya);
+
+-- El titulo del torneo lleva la palabra «Torneo» delante. Solo cambia las
+-- plantillas que siguen con el texto original: una ya ajustada en Core no
+-- se toca. Se puede volver a correr.
+ALTER TABLE convocatoria_plantilla ALTER COLUMN torneo_texto SET DEFAULT 'Torneo {torneo}';
+UPDATE convocatoria_plantilla SET torneo_texto = 'Torneo {torneo}' WHERE torneo_texto = '{torneo}';
 
 -- La pantalla de Core, junto a la tarjeta de cumpleanos.
 INSERT INTO seguridad_menu

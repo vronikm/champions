@@ -3449,7 +3449,7 @@ class coreController
 
     /** Los textos y su plantilla por defecto (la de la migración 107). */
     public const CONV_TEXTOS = [
-        'torneo' => '{torneo}',
+        'torneo' => 'Torneo {torneo}',
         'rival'  => '{equipo} vs {rival}',
         'fecha'  => '{dia} {fecha} · {hora}',
         'lugar'  => '{lugar}',

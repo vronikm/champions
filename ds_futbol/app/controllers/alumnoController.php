@@ -2191,13 +2191,19 @@
 		public function listarhorariosProfile($horarioid = null, $sedeid = null){
 			$option="";
 
-			$consulta_datos="SELECT AH.horario_id, CONCAT(AH.horario_detalle, ' | ',HORA.hora_inicio, ' - ', HORA.hora_fin ) AS HORARIO
+			/* Una opción por horario. Antes salía una por cada hora del
+			   catálogo que usaban sus días, y un horario con dos horas iguales
+			   (Iniciación 1: hora 1 y hora 16, las dos 15:00 - 16:00) se veía
+			   repetido. Si los días tienen franjas distintas van juntas. */
+			$consulta_datos="SELECT AH.horario_id, CONCAT(AH.horario_detalle, ' | ', HORA.franjas) AS HORARIO
 								FROM asistencia_horario AH
-									INNER JOIN( 
-										SELECT detalle_horarioid, detalle_horaid, H.hora_inicio, H.hora_fin
+									INNER JOIN(
+										SELECT D.detalle_horarioid,
+											GROUP_CONCAT(DISTINCT CONCAT(H.hora_inicio, ' - ', H.hora_fin)
+												ORDER BY CONCAT(H.hora_inicio, ' - ', H.hora_fin) SEPARATOR ', ') AS franjas
 										FROM asistencia_horario_detalle D
 										INNER JOIN asistencia_hora H on H.hora_id = D.detalle_horaid
-										GROUP BY detalle_horarioid, detalle_horaid, H.hora_inicio, H.hora_fin
+										GROUP BY D.detalle_horarioid
 									)HORA ON HORA.detalle_horarioid = AH.horario_id
 
 								WHERE (AH.horario_estado = 'A' AND AH.horario_sedeid = :sede)
@@ -2220,13 +2226,19 @@
 		public function listarhorarios(){
 			$option="";
 
-			$consulta_datos="SELECT AH.horario_id, CONCAT(AH.horario_detalle, ' | ',HORA.hora_inicio, ' - ', HORA.hora_fin ) AS HORARIO
+			/* Una opción por horario. Antes salía una por cada hora del
+			   catálogo que usaban sus días, y un horario con dos horas iguales
+			   (Iniciación 1: hora 1 y hora 16, las dos 15:00 - 16:00) se veía
+			   repetido. Si los días tienen franjas distintas van juntas. */
+			$consulta_datos="SELECT AH.horario_id, CONCAT(AH.horario_detalle, ' | ', HORA.franjas) AS HORARIO
 								FROM asistencia_horario AH
-									INNER JOIN( 
-										SELECT detalle_horarioid, detalle_horaid, H.hora_inicio, H.hora_fin
+									INNER JOIN(
+										SELECT D.detalle_horarioid,
+											GROUP_CONCAT(DISTINCT CONCAT(H.hora_inicio, ' - ', H.hora_fin)
+												ORDER BY CONCAT(H.hora_inicio, ' - ', H.hora_fin) SEPARATOR ', ') AS franjas
 										FROM asistencia_horario_detalle D
 										INNER JOIN asistencia_hora H on H.hora_id = D.detalle_horaid
-										GROUP BY detalle_horarioid, detalle_horaid, H.hora_inicio, H.hora_fin
+										GROUP BY D.detalle_horarioid
 									)HORA ON HORA.detalle_horarioid = AH.horario_id
 
 								WHERE AH.horario_estado = 'A'";	

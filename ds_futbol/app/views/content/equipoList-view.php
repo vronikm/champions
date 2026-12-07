@@ -11,6 +11,8 @@
 |   guarda con equipoAjax.php como antes. «Editar» sigue siendo un enlace a
 |   /equipoList/{torneo}/{equipo}/: con JavaScript abre el modal, y esa
 |   dirección abre el modal de ese equipo.
+| · «Regresar» (2026-12-07): arriba, junto al título, y al final de la lista.
+|   Lleva a Torneos; si se llegó desde allí, vuelve atrás con su búsqueda.
 */
 use app\controllers\equipoController;
 $insEquipo = new equipoController();
@@ -65,16 +67,24 @@ require_once "app/views/inc/cabecera.php";
 		<div class="app-content-header">
 			<div class="container-fluid">
 				<div class="eq-cabecera">
-					<div class="min-w-0">
-						<a href="<?php echo APP_URL; ?>torneoList/" class="small text-decoration-none eq-volver"><i class="fas fa-arrow-left me-1" aria-hidden="true"></i>Torneos</a>
+					<div class="min-w-0 eq-cabecera__titulo">
+						<ol class="breadcrumb small mb-1 d-none d-md-flex">
+							<li class="breadcrumb-item"><a href="<?php echo APP_URL; ?>torneoList/">Torneos</a></li>
+							<li class="breadcrumb-item active" aria-current="page">Equipos</li>
+						</ol>
 						<h4 class="m-0">Equipos</h4>
-						<div class="small text-body-secondary text-truncate"><i class="fas fa-trophy me-1" aria-hidden="true"></i><?php echo $h($torneo_nombre); ?></div>
+						<div class="small text-body-secondary text-truncate" title="<?php echo $h($torneo_nombre); ?>"><i class="fas fa-trophy me-1" aria-hidden="true"></i><?php echo $h($torneo_nombre); ?></div>
 					</div>
-					<?php if ($puedeCrear): ?>
-						<button type="button" class="btn btn-primary eq-nuevo" data-eq-nuevo>
-							<i class="fas fa-plus me-1" aria-hidden="true"></i>Nuevo equipo
-						</button>
-					<?php endif; ?>
+					<div class="eq-cabecera__acciones">
+						<?php /* Regresar: a Torneos, de donde se llega. En el teléfono las
+								 migas no se ven, así que es la salida. */ ?>
+						<?php echo ds_boton('volver', 'Regresar', ['href' => APP_URL . 'torneoList/', 'estilo' => 'outline-secondary', 'class' => 'eq-regresar', 'id' => 'btnRegresar', 'data' => ['eq-regresar' => '1']]); ?>
+						<?php if ($puedeCrear): ?>
+							<button type="button" class="btn btn-primary eq-nuevo" data-eq-nuevo>
+								<i class="fas fa-plus me-1" aria-hidden="true"></i>Nuevo equipo
+							</button>
+						<?php endif; ?>
+					</div>
 				</div>
 			</div>
 		</div>
@@ -201,6 +211,12 @@ require_once "app/views/inc/cabecera.php";
 							</tbody>
 						</table>
 					</div>
+				</div>
+
+				<?php /* Al final de la lista: tras recorrer las fichas en el
+						 teléfono, la salida queda a mano sin volver arriba. */ ?>
+				<div class="ds-perfil__pie eq-pie">
+					<?php echo ds_boton('volver', 'Regresar a Torneos', ['href' => APP_URL . 'torneoList/', 'estilo' => 'secondary', 'data' => ['eq-regresar' => '1']]); ?>
 				</div>
 
 				<?php if ($puedeCrear): ?>
@@ -342,6 +358,25 @@ require_once "app/views/inc/cabecera.php";
 			if (s) { s.addEventListener('change', function () { s.form.submit(); }); }
 		});
 
+		/* «Regresar»: si se llegó desde Torneos, se vuelve a esa pantalla tal
+		   como estaba (su búsqueda y su página). Si no —enlace directo, tras
+		   filtrar o guardar aquí, o de vuelta de Jugadores—, el enlace lleva
+		   a la lista de Torneos. Ctrl+clic o clic central siguen abriéndola. */
+		var desdeTorneos = false;
+		try {
+			var ant = document.referrer ? new URL(document.referrer) : null;
+			desdeTorneos = !!ant && ant.origin === location.origin && /\/torneoList\//.test(ant.pathname) && history.length > 1;
+		} catch (e) {}
+		if (desdeTorneos) {
+			document.querySelectorAll('[data-eq-regresar]').forEach(function (b) {
+				b.addEventListener('click', function (e) {
+					if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) { return; }
+					e.preventDefault();
+					history.back();
+				});
+			});
+		}
+
 		var modalEl = document.getElementById('modalEquipo');
 		if (!modalEl) { return; }
 		var modal = bootstrap.Modal.getOrCreateInstance(modalEl);
@@ -427,9 +462,12 @@ require_once "app/views/inc/cabecera.php";
 	<script src="<?php echo ds_recurso('ds_futbol/app/views/dist/js/main.js'); ?>"></script>
 
 	<style>
-		.eq-cabecera { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; justify-content: space-between; }
-		.eq-volver { display: inline-block; margin-bottom: .15rem; }
+		.eq-cabecera { display: flex; gap: .75rem; align-items: center; justify-content: space-between; }
+		.eq-cabecera__titulo { flex: 1 1 auto; }
+		.eq-cabecera__acciones { display: flex; flex: 0 0 auto; gap: .5rem; align-items: center; }
+		.eq-cabecera .breadcrumb { --bs-breadcrumb-margin-bottom: .25rem; }
 		.min-w-0 { min-width: 0; }
+		.eq-pie { margin-bottom: .5rem; }
 
 		.eq-filtros__cab { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 		.eq-filtros .form-label { font-size: .8rem; font-weight: 600; color: var(--bs-secondary-color); margin-bottom: .25rem; }
@@ -459,6 +497,14 @@ require_once "app/views/inc/cabecera.php";
 		@media (max-width: 991.98px) { .eq-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 		@media (max-width: 767.98px) {
 			.eq-nuevo { display: none; }
+			/* Regresar, a la derecha del título y del tamaño del dedo (44 px). */
+			.eq-regresar { min-height: 2.75rem; padding-inline: .8rem; white-space: nowrap; }
+			.eq-cabecera h4 { font-size: 1.25rem; }
+			/* Buscar: campo y botón cómodos de tocar; en iOS, 16 px evita el zoom. */
+			.eq-filtros .form-control, .eq-filtros .form-select { min-height: 2.75rem; font-size: 1rem; }
+			.eq-filtros .btn { min-height: 2.75rem; }
+			/* «Jugadores: 10» abre la lista: un blanco más fácil de acertar. */
+			#equipos-inscritos td.eq-jugadores .badge { padding: .4em .8em; font-size: .9rem; }
 			.eq-kpi { padding: .65rem .8rem; }
 			.eq-kpi__val { font-size: 1.2rem; }
 			.app-content { padding-bottom: 5rem; }

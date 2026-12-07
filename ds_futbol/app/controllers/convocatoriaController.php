@@ -299,17 +299,20 @@
 
 		/*--------------------------------------------------------------
 		| Escudo del rival (migración 109). Se sube desde la pantalla de
-		| la convocatoria y queda con el rival para la próxima vez. PNG con
-		| fondo transparente: lo valida y recodifica lib/convocatoria.php
-		| (convocatoria_leer_escudo), igual que el escudo de un torneo.
+		| la convocatoria y queda con el rival para la próxima vez. PNG, JPG o
+		| WEBP: lo valida y recodifica lib/convocatoria.php; si no tiene el
+		| fondo transparente se encuadra en un cuadrado de 480 px (con lo que
+		| se ajustó en el editor del navegador: zoom, posición y fondo) y se
+		| guarda «…_c.jpg»; en el cartel va dentro de un círculo
+		| (convocatoria_leer_escudo). El de un torneo sí exige PNG transparente.
 		*/
 
-		/** URL pública de un escudo guardado, o '' si no hay archivo. */
+		/** URL pública de un escudo guardado, o '' si no hay archivo. El «?v=» (fecha y tamaño) cambia con el archivo: el navegador no muestra uno viejo. */
 		public static function urlEscudo(string $archivo): string
 		{
 			require_once __DIR__ . '/../lib/convocatoria.php';
 			$ruta = convocatoria_ruta_escudo($archivo);
-			return $ruta !== null ? APP_URL . 'app/views/imagenes/convocatorias/escudos/' . $archivo . '?v=' . filemtime($ruta) : '';
+			return $ruta !== null ? APP_URL . 'app/views/imagenes/convocatorias/escudos/' . $archivo . '?v=' . filemtime($ruta) . '-' . filesize($ruta) : '';
 		}
 
 		/** La ruta del escudo propio del torneo, o null (entonces va el de la escuela). */
@@ -346,36 +349,55 @@
 		 */
 		public function subirEscudoRival(): string
 		{
+			/* Desde Torneos › Equipos rivales llega el id de un rival que ya
+			   está; desde la convocatoria, el nombre escrito y el torneo. */
+			$rivalId = (int)($_POST['rival_id'] ?? 0);
 			$nombre = self::textoLimpio($_POST['rival'] ?? '', 60);
 			$torneo = (int)($_POST['torneo_id'] ?? 0);
-			if (mb_strlen($nombre, 'UTF-8') < 2) {
-				return $this->respuesta(false, ['texto' => 'Escriba primero el nombre del rival.'], 400);
-			}
-			if ($torneo <= 0 || $this->ejecutarConsulta("SELECT 1 FROM torneo_torneo WHERE torneo_id = :t", [':t' => $torneo])->rowCount() !== 1) {
-				return $this->respuesta(false, ['texto' => 'El torneo no existe.'], 400);
+			if ($rivalId > 0) {
+				if ($this->ejecutarConsulta("SELECT 1 FROM torneo_rival WHERE rival_id = :id", [':id' => $rivalId])->rowCount() !== 1) {
+					return $this->respuesta(false, ['texto' => 'El rival no existe.'], 404);
+				}
+			} else {
+				if (mb_strlen($nombre, 'UTF-8') < 2) {
+					return $this->respuesta(false, ['texto' => 'Escriba primero el nombre del rival.'], 400);
+				}
+				if ($torneo <= 0 || $this->ejecutarConsulta("SELECT 1 FROM torneo_torneo WHERE torneo_id = :t", [':t' => $torneo])->rowCount() !== 1) {
+					return $this->respuesta(false, ['texto' => 'El torneo no existe.'], 400);
+				}
 			}
 			/* Se valida la imagen ANTES de tocar la base: una rechazada no crea el rival. */
 			require_once __DIR__ . '/../lib/convocatoria.php';
-			$leido = convocatoria_leer_escudo(is_array($_FILES['escudo'] ?? null) ? $_FILES['escudo'] : []);
+			/* El encuadre del editor (zoom, posición y fondo): se acota en el servidor. */
+			$encuadre = convocatoria_encuadre_recibido($_POST);
+			if ($encuadre === false) {
+				return $this->respuesta(false, ['texto' => 'El ajuste del escudo no es válido. Vuelva a ajustarlo.'], 400);
+			}
+			$leido = convocatoria_leer_escudo(is_array($_FILES['escudo'] ?? null) ? $_FILES['escudo'] : [], false, $encuadre);
 			if (isset($leido['error'])) {
 				return $this->respuesta(false, ['texto' => $leido['error']], 400);
 			}
 
 			try {
-				/* El rival: el que ya está (sin distinguir mayúsculas ni tildes) o uno nuevo. */
-				$this->ejecutarConsulta(
-					"INSERT INTO torneo_rival (rival_nombre, rival_usos, rival_ultimo_torneoid, rival_ultimo, rival_estado, rival_usuarioid)
-					 VALUES (:n, 0, :t, NOW(), 'A', :u)
-					 ON DUPLICATE KEY UPDATE rival_estado = 'A'",
-					[':n' => $nombre, ':t' => $torneo, ':u' => usuario_actual_id() ?: null]);
-				$r = $this->ejecutarConsulta("SELECT rival_id, rival_nombre, rival_escudo FROM torneo_rival WHERE rival_nombre = :n",
-					[':n' => $nombre])->fetch(\PDO::FETCH_ASSOC);
+				if ($rivalId > 0) {
+					$r = $this->ejecutarConsulta("SELECT rival_id, rival_nombre, rival_escudo FROM torneo_rival WHERE rival_id = :id",
+						[':id' => $rivalId])->fetch(\PDO::FETCH_ASSOC);
+				} else {
+					/* El rival: el que ya está (sin distinguir mayúsculas ni tildes) o uno nuevo. */
+					$this->ejecutarConsulta(
+						"INSERT INTO torneo_rival (rival_nombre, rival_usos, rival_ultimo_torneoid, rival_ultimo, rival_estado, rival_usuarioid)
+						 VALUES (:n, 0, :t, NOW(), 'A', :u)
+						 ON DUPLICATE KEY UPDATE rival_estado = 'A'",
+						[':n' => $nombre, ':t' => $torneo, ':u' => usuario_actual_id() ?: null]);
+					$r = $this->ejecutarConsulta("SELECT rival_id, rival_nombre, rival_escudo FROM torneo_rival WHERE rival_nombre = :n",
+						[':n' => $nombre])->fetch(\PDO::FETCH_ASSOC);
+				}
 			} catch (\Throwable $e) {
 				imagedestroy($leido['img']);
 				return $this->respuesta(false, ['texto' => 'No se pudo guardar el escudo. ¿Se aplicó la migración 109?'], 500);
 			}
 
-			$guardado = convocatoria_escribir_escudo($leido['img'], 'rival', (int) $r['rival_id']);
+			$guardado = convocatoria_escribir_escudo($leido['img'], 'rival', (int) $r['rival_id'], $leido['circulo']);
 			if (isset($guardado['error'])) {
 				return $this->respuesta(false, ['texto' => $guardado['error']], 500);
 			}
@@ -386,6 +408,97 @@
 
 			return $this->respuesta(true, ['rival' => ['id' => (int) $r['rival_id'], 'nombre' => $r['rival_nombre'],
 				'escudo' => self::urlEscudo($guardado['archivo'])]]);
+		}
+
+		/*--------------------------------------------------------------
+		| Torneos › Equipos rivales: la misma lista que se elige en
+		| «Equipo contrario» de la convocatoria (torneo_rival, 108). Se
+		| agregan, se renombran, se les cambia el escudo y se quitan.
+		*/
+
+		/** ¿Está la tabla de rivales (migración 108)? */
+		public function hayRivales(): bool
+		{
+			try {
+				$this->ejecutarConsulta("SELECT 1 FROM torneo_rival LIMIT 1");
+				return true;
+			} catch (\Throwable $e) {
+				return false;
+			}
+		}
+
+		/** Un rival como lo usa la pantalla. */
+		private function rivalParaPantalla(int $id): ?array
+		{
+			try {
+				$f = $this->ejecutarConsulta("SELECT rival_id, rival_nombre, rival_usos, rival_escudo FROM torneo_rival WHERE rival_id = :id",
+					[':id' => $id])->fetch(\PDO::FETCH_ASSOC);
+			} catch (\Throwable $e) {
+				$f = $this->ejecutarConsulta("SELECT rival_id, rival_nombre, rival_usos, '' AS rival_escudo FROM torneo_rival WHERE rival_id = :id",
+					[':id' => $id])->fetch(\PDO::FETCH_ASSOC);
+			}
+			return $f ? ['id' => (int) $f['rival_id'], 'nombre' => $f['rival_nombre'], 'usos' => (int) $f['rival_usos'],
+				'escudo' => self::urlEscudo((string) $f['rival_escudo'])] : null;
+		}
+
+		/**
+		 * Agrega un rival a la lista (op «crear_rival», permiso de crear en
+		 * Torneos). Si estaba quitado, vuelve; si ya está, se avisa. Sin
+		 * usos: se suman al generar convocatorias.
+		 */
+		public function crearRival(): string
+		{
+			$nombre = self::textoLimpio($_POST['nombre'] ?? '', 60);
+			if (mb_strlen($nombre, 'UTF-8') < 2) {
+				return $this->respuesta(false, ['texto' => 'Escriba el nombre del equipo (2 letras como mínimo).'], 400);
+			}
+			try {
+				$f = $this->ejecutarConsulta("SELECT rival_id, rival_nombre, rival_estado FROM torneo_rival WHERE rival_nombre = :n",
+					[':n' => $nombre])->fetch(\PDO::FETCH_ASSOC);
+				if ($f && $f['rival_estado'] === 'A') {
+					return $this->respuesta(false, ['texto' => '«' . $f['rival_nombre'] . '» ya está en la lista.', 'id' => (int) $f['rival_id']], 409);
+				}
+				if ($f) {
+					$this->ejecutarConsulta("UPDATE torneo_rival SET rival_estado = 'A', rival_ultimo = NOW() WHERE rival_id = :id",
+						[':id' => (int) $f['rival_id']]);
+					$id = (int) $f['rival_id'];
+				} else {
+					$this->ejecutarConsulta(
+						"INSERT INTO torneo_rival (rival_nombre, rival_usos, rival_ultimo_torneoid, rival_ultimo, rival_estado, rival_usuarioid)
+						 VALUES (:n, 0, NULL, NOW(), 'A', :u)",
+						[':n' => $nombre, ':u' => usuario_actual_id() ?: null]);
+					$id = (int) $this->ejecutarConsulta("SELECT rival_id FROM torneo_rival WHERE rival_nombre = :n", [':n' => $nombre])->fetchColumn();
+				}
+			} catch (\Throwable $e) {
+				return $this->respuesta(false, ['texto' => 'No se pudo guardar el rival. ¿Se aplicó la migración 108?'], 500);
+			}
+			return $this->respuesta(true, ['rival' => $this->rivalParaPantalla($id), 'volvio' => (bool) $f]);
+		}
+
+		/**
+		 * Cambia el nombre de un rival (op «actualizar_rival», permiso de
+		 * editar en Torneos). El nombre es único sin distinguir mayúsculas
+		 * ni tildes: si ya hay otro igual, se avisa en vez de duplicarlo.
+		 */
+		public function actualizarRival(): string
+		{
+			$id = (int)($_POST['rival_id'] ?? 0);
+			$nombre = self::textoLimpio($_POST['nombre'] ?? '', 60);
+			if (mb_strlen($nombre, 'UTF-8') < 2) {
+				return $this->respuesta(false, ['texto' => 'Escriba el nombre del equipo (2 letras como mínimo).'], 400);
+			}
+			if ($id <= 0 || $this->ejecutarConsulta("SELECT 1 FROM torneo_rival WHERE rival_id = :id AND rival_estado = 'A'",
+					[':id' => $id])->rowCount() !== 1) {
+				return $this->respuesta(false, ['texto' => 'El rival ya no está en la lista.'], 404);
+			}
+			$otro = $this->ejecutarConsulta("SELECT rival_nombre, rival_estado FROM torneo_rival WHERE rival_nombre = :n AND rival_id <> :id",
+				[':n' => $nombre, ':id' => $id])->fetch(\PDO::FETCH_ASSOC);
+			if ($otro) {
+				return $this->respuesta(false, ['texto' => 'Ya hay un equipo llamado «' . $otro['rival_nombre'] . '»'
+					. ($otro['rival_estado'] === 'A' ? '.' : ' (quitado de la lista: agréguelo de nuevo para recuperarlo).')], 409);
+			}
+			$this->ejecutarConsulta("UPDATE torneo_rival SET rival_nombre = :n WHERE rival_id = :id", [':n' => $nombre, ':id' => $id]);
+			return $this->respuesta(true, ['rival' => $this->rivalParaPantalla($id)]);
 		}
 
 		/** Quita el escudo de un rival (op «quitar_escudo_rival», permiso de eliminar en Torneos). */

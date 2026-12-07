@@ -21,6 +21,9 @@
 		case 'actualizar_posicion': echo $insConv->actualizarPosicion(); break;
 		case 'subir_escudo_rival':  echo $insConv->subirEscudoRival();  break;
 		case 'quitar_escudo_rival': echo $insConv->quitarEscudoRival(); break;
+		/* Torneos › Equipos rivales */
+		case 'crear_rival':         echo $insConv->crearRival();        break;
+		case 'actualizar_rival':    echo $insConv->actualizarRival();   break;
 		default:
 			http_response_code(400);
 			echo json_encode(['ok' => false, 'texto' => 'Operación no válida.'], JSON_UNESCAPED_UNICODE);

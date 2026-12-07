@@ -36,10 +36,118 @@ if (!function_exists('convocatoria_imagen')) {
         return convocatoria_carpeta() . 'escudos/';
     }
 
-    /** Lo que puede llamarse un escudo guardado: rival_{id}_{fecha}.png o torneo_{id}_{fecha}.png. */
+    /**
+     * Lo que puede llamarse un escudo guardado: rival_{id}_{fecha}.png o
+     * torneo_{id}_{fecha}.png (PNG con fondo transparente, tal cual), o
+     * «…_c.jpg»: un escudo SIN fondo transparente ya encuadrado en un
+     * cuadrado, que en el cartel va dentro de un círculo.
+     */
     function convocatoria_es_escudo(string $archivo): bool
     {
-        return (bool) preg_match('~^(rival|torneo)_\d+_\d{14}\.png$~', $archivo);
+        return (bool) preg_match('~^(rival|torneo)_\d+_\d{14}(\.png|_c\.jpg)$~', $archivo);
+    }
+
+    /** ¿El escudo guardado va dentro de un círculo? (no tiene el fondo transparente) */
+    function convocatoria_escudo_circular(string $archivo): bool
+    {
+        return (bool) preg_match('~_c\.jpg$~', $archivo);
+    }
+
+    /** Lado del cuadrado en que se guarda un escudo encuadrado para el círculo. */
+    define('CONVOCATORIA_CIRCULO_LADO', 480);
+    /** Límites del encuadre (los mismos que el editor del navegador). */
+    define('CONVOCATORIA_CIRCULO_ZOOM', [0.3, 5.0]);
+    define('CONVOCATORIA_CIRCULO_MOVER', 1.5);
+
+    /**
+     * El encuadre que llega del editor (dist/js/escudo-circulo.js):
+     *   circulo_zoom   1 = la imagen entera cabe a lo ancho o alto del círculo
+     *   circulo_x/y    corrimiento del centro, en diámetros del círculo
+     *   circulo_fondo  color de lo que queda vacío, #RRGGBB
+     * Devuelve null si no llegó (se encuadra solo), false si no es válido,
+     * o ['zoom', 'x', 'y', 'fondo' => [r, g, b] | null].
+     * Lo que se pasa de los límites se acota: no hay valor que rompa el dibujo.
+     */
+    function convocatoria_encuadre_recibido(array $p): array|false|null
+    {
+        if (!isset($p['circulo_zoom']) && !isset($p['circulo_x']) && !isset($p['circulo_y'])) { return null; }
+        foreach (['circulo_zoom', 'circulo_x', 'circulo_y'] as $c) {
+            if (!isset($p[$c]) || !is_numeric($p[$c]) || !is_finite((float) $p[$c])) { return false; }
+        }
+        $fondo = null;
+        $hex = ltrim((string) ($p['circulo_fondo'] ?? ''), '#');
+        if ($hex !== '') {
+            if (!preg_match('/^[0-9a-fA-F]{6}$/', $hex)) { return false; }
+            $fondo = [hexdec(substr($hex, 0, 2)), hexdec(substr($hex, 2, 2)), hexdec(substr($hex, 4, 2))];
+        }
+        $m = CONVOCATORIA_CIRCULO_MOVER;
+        return [
+            'zoom'  => max(CONVOCATORIA_CIRCULO_ZOOM[0], min(CONVOCATORIA_CIRCULO_ZOOM[1], (float) $p['circulo_zoom'])),
+            'x'     => max(-$m, min($m, (float) $p['circulo_x'])),
+            'y'     => max(-$m, min($m, (float) $p['circulo_y'])),
+            'fondo' => $fondo,
+        ];
+    }
+
+    /**
+     * El color de las esquinas (sobre blanco si son transparentes) y si las
+     * cuatro se parecen: un logo con fondo liso, lo normal en un JPG.
+     * Devuelve ['liso' => bool, 'color' => [r, g, b]].
+     */
+    function convocatoria_esquinas($src): array
+    {
+        $sw = imagesx($src); $sh = imagesy($src);
+        $esq = [];
+        foreach ([[0, 0], [$sw - 1, 0], [0, $sh - 1], [$sw - 1, $sh - 1]] as [$ex, $ey]) {
+            $c = imagecolorat($src, $ex, $ey);
+            $t = (($c >> 24) & 0x7F) / 127;
+            $esq[] = [(int) round((($c >> 16) & 0xFF) * (1 - $t) + 255 * $t),
+                      (int) round((($c >> 8) & 0xFF) * (1 - $t) + 255 * $t),
+                      (int) round(($c & 0xFF) * (1 - $t) + 255 * $t)];
+        }
+        $liso = true;
+        for ($i = 1; $i < 4 && $liso; $i++) {
+            $liso = abs($esq[$i][0] - $esq[0][0]) + abs($esq[$i][1] - $esq[0][1]) + abs($esq[$i][2] - $esq[0][2]) <= 60;
+        }
+        $prom = [];
+        for ($k = 0; $k < 3; $k++) { $prom[] = (int) round(array_sum(array_column($esq, $k)) / 4); }
+        return ['liso' => $liso, 'color' => $prom];
+    }
+
+    /**
+     * El encuadre cuando no llega uno (lo mismo que propone el editor al abrir):
+     * fondo liso → el escudo entero y holgado, sobre el color de sus esquinas;
+     * foto o fondo variado → la imagen llena el círculo, sobre blanco.
+     */
+    function convocatoria_encuadre_auto($src): array
+    {
+        $sw = imagesx($src); $sh = imagesy($src);
+        $e  = convocatoria_esquinas($src);
+        return $e['liso']
+            ? ['zoom' => 0.8, 'x' => 0.0, 'y' => 0.0, 'fondo' => $e['color']]
+            : ['zoom' => max($sw, $sh) / min($sw, $sh), 'x' => 0.0, 'y' => 0.0, 'fondo' => [255, 255, 255]];
+    }
+
+    /**
+     * Dibuja el escudo encuadrado en un cuadrado de CONVOCATORIA_CIRCULO_LADO:
+     * el cuadrado es el círculo de adentro del cartel. Misma cuenta que el
+     * editor: con zoom 1 la imagen cabe entera en el cuadrado; x/y corren su
+     * centro en lados del cuadrado.
+     */
+    function convocatoria_encuadrar($src, array $enc)
+    {
+        $lado = CONVOCATORIA_CIRCULO_LADO;
+        $sw = imagesx($src); $sh = imagesy($src);
+        $fondo = $enc['fondo'] ?? convocatoria_esquinas($src)['color'];
+        $dst = imagecreatetruecolor($lado, $lado);
+        imagefill($dst, 0, 0, imagecolorallocate($dst, $fondo[0], $fondo[1], $fondo[2]));
+        imagealphablending($dst, true);
+        $k  = min($lado / $sw, $lado / $sh) * (float) $enc['zoom'];
+        $dw = max(1, (int) round($sw * $k)); $dh = max(1, (int) round($sh * $k));
+        $x  = (int) round($lado / 2 + (float) $enc['x'] * $lado - $dw / 2);
+        $y  = (int) round($lado / 2 + (float) $enc['y'] * $lado - $dh / 2);
+        imagecopyresampled($dst, $src, $x, $y, 0, 0, $dw, $dh, $sw, $sh);
+        return $dst;
     }
 
     /**
@@ -47,17 +155,23 @@ if (!function_exists('convocatoria_imagen')) {
      * torneo). Se valida ANTES de tocar la base: una imagen rechazada no
      * crea el rival ni cambia el torneo. Lo guarda convocatoria_escribir_escudo().
      *
-     * Sólo PNG CON FONDO TRANSPARENTE: sobre el fondo del cartel, un escudo
-     * con su recuadro blanco o de color se ve como una etiqueta pegada.
-     * Se comprueba en el borde de la imagen (convocatoria_fondo_transparente).
+     * Con $exigirTransparente (el escudo de la escuela en el torneo): sólo
+     * PNG CON FONDO TRANSPARENTE; sobre el fondo del cartel, un escudo con su
+     * recuadro blanco o de color se ve como una etiqueta pegada.
+     * Sin él (el escudo del rival): PNG, JPG o WEBP. Si no tiene el fondo
+     * transparente, o llega un $encuadre del editor, va dentro de un círculo:
+     * se encuadra (con $encuadre o convocatoria_encuadre_auto) en un cuadrado
+     * de 480 px y vuelve 'circulo' => true.
+     * La transparencia se mira en el borde (convocatoria_fondo_transparente).
      *
      * Del archivo subido no llega nada más al servidor: se lee con GD y se
-     * vuelve a dibujar como PNG con su transparencia, de 600 px como mucho.
+     * vuelve a dibujar, de 600 px como mucho (480 el encuadrado).
      * Hasta 4 MB, de 64 px a 16 megapíxeles.
      *
-     * Devuelve ['img' => imagen GD ya reducida] o ['error' => texto para el usuario].
+     * Devuelve ['img' => imagen GD, 'circulo' => bool]
+     * o ['error' => texto para el usuario].
      */
-    function convocatoria_leer_escudo(array $f): array
+    function convocatoria_leer_escudo(array $f, bool $exigirTransparente = true, ?array $encuadre = null): array
     {
         if (($f['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK || !is_uploaded_file((string)($f['tmp_name'] ?? ''))) {
             return ['error' => 'No llegó la imagen del escudo. Inténtelo de nuevo.'];
@@ -67,22 +181,37 @@ if (!function_exists('convocatoria_imagen')) {
         }
         $tmp  = (string) $f['tmp_name'];
         $info = @getimagesize($tmp);
-        if (($info[2] ?? 0) !== IMAGETYPE_PNG) {
+        $tipo = (int) ($info[2] ?? 0);
+        if ($exigirTransparente && $tipo !== IMAGETYPE_PNG) {
             return ['error' => 'El escudo debe ser una imagen PNG con el fondo transparente.'];
+        }
+        if (!in_array($tipo, [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP], true)
+            || ($tipo === IMAGETYPE_WEBP && !function_exists('imagecreatefromwebp'))) {
+            return ['error' => 'El escudo debe ser una imagen PNG, JPG o WEBP.'];
         }
         if ($info[0] < 64 || $info[1] < 64 || $info[0] * $info[1] > 16000000) {
             return ['error' => 'La imagen del escudo es demasiado pequeña o demasiado grande.'];
         }
-        $src = @imagecreatefrompng($tmp);
+        $src = match ($tipo) {
+            IMAGETYPE_PNG  => @imagecreatefrompng($tmp),
+            IMAGETYPE_JPEG => @imagecreatefromjpeg($tmp),
+            default        => @imagecreatefromwebp($tmp),
+        };
         if (!$src) {
             return ['error' => 'No se pudo leer la imagen del escudo.'];
         }
         /* Un PNG de paleta devuelve índices, no colores: a color verdadero. */
         if (!imageistruecolor($src)) { imagepalettetotruecolor($src); }
         imagesavealpha($src, true);
-        if (!convocatoria_fondo_transparente($src)) {
+        $transparente = convocatoria_fondo_transparente($src);
+        if ($exigirTransparente && !$transparente) {
             imagedestroy($src);
             return ['error' => 'El escudo debe tener el fondo transparente: el PNG que eligió tiene fondo de color. Quítele el fondo (por ejemplo con remove.bg) y vuelva a subirlo.'];
+        }
+        if (!$exigirTransparente && ($encuadre !== null || !$transparente)) {
+            $dst = convocatoria_encuadrar($src, $encuadre ?? convocatoria_encuadre_auto($src));
+            imagedestroy($src);
+            return ['img' => $dst, 'circulo' => true];
         }
 
         $sw = imagesx($src); $sh = imagesy($src);
@@ -94,19 +223,35 @@ if (!function_exists('convocatoria_imagen')) {
         imagefill($dst, 0, 0, imagecolorallocatealpha($dst, 0, 0, 0, 127));
         imagecopyresampled($dst, $src, 0, 0, 0, 0, $dw, $dh, $sw, $sh);
         imagedestroy($src);
-        return ['img' => $dst];
+        return ['img' => $dst, 'circulo' => false];
     }
 
-    /** Guarda el escudo leído como «{prefijo}_{id}_{fecha}.png». Devuelve ['archivo'] o ['error']. */
-    function convocatoria_escribir_escudo($dst, string $prefijo, int $id): array
+    /**
+     * Guarda el escudo leído como «{prefijo}_{id}_{fecha}.png» (con su
+     * transparencia) o, si va en círculo, «…_c.jpg»: JPG progresivo de
+     * calidad 84, liviano para la web (unos 30-60 KB). Devuelve ['archivo'] o ['error'].
+     */
+    function convocatoria_escribir_escudo($dst, string $prefijo, int $id, bool $circulo = false): array
     {
         $carpeta = convocatoria_carpeta_escudos();
         if (!is_dir($carpeta) && !@mkdir($carpeta, 0755, true)) {
             imagedestroy($dst);
             return ['error' => 'No se pudo crear la carpeta de los escudos.'];
         }
-        $archivo = $prefijo . '_' . $id . '_' . date('YmdHis') . '.png';
-        $ok = imagepng($dst, $carpeta . $archivo, 9);
+        /* Nombre nuevo cada vez: si ya hay uno de este segundo (dos subidas
+           seguidas), se espera al siguiente. Pisar el archivo dejaría la
+           misma URL y el navegador seguiría mostrando el de antes. */
+        for ($intento = 0; ; $intento++) {
+            $archivo = $prefijo . '_' . $id . '_' . date('YmdHis') . ($circulo ? '_c.jpg' : '.png');
+            if (!is_file($carpeta . $archivo) || $intento >= 8) { break; }
+            usleep(250000);
+        }
+        if ($circulo) {
+            imageinterlace($dst, true);
+            $ok = imagejpeg($dst, $carpeta . $archivo, 84);
+        } else {
+            $ok = imagepng($dst, $carpeta . $archivo, 9);
+        }
         imagedestroy($dst);
         return $ok ? ['archivo' => $archivo] : ['error' => 'No se pudo guardar el escudo.'];
     }
@@ -350,7 +495,69 @@ if (!function_exists('convocatoria_imagen')) {
     }
 
     /**
-     * Un escudo dentro de su caja, sin deformarlo y centrado. Sin archivo
+     * Un escudo SIN fondo transparente («…_c.jpg»), dentro de un círculo con
+     * el aro del color del cartel: así su recuadro no daña el diseño. Mismo
+     * tamaño y aro que el círculo de iniciales.
+     *
+     * El archivo ya viene encuadrado en un cuadrado (convocatoria_encuadrar,
+     * con lo que el usuario ajustó en el editor): ese cuadrado llena el
+     * círculo de adentro. Si no fuera cuadrado, se recorta al centro.
+     *
+     * Se dibuja punto a punto con el borde suavizado: imagefilledellipse()
+     * deja el borde dentado.
+     */
+    function convocatoria_escudo_en_circulo($img, $src, array $caja, string $hexAro): void
+    {
+        $d  = (int) round(min($caja['w'], $caja['h']) * 0.86);
+        if ($d < 8) { return; }
+        $sw = imagesx($src); $sh = imagesy($src);
+        $aro = max(3, (int) round($d * 0.035));
+        $di  = $d - 2 * $aro;                       /* diámetro de adentro */
+
+        /* El cuadrado del escudo, del tamaño del círculo de adentro. */
+        $capa = imagecreatetruecolor($di, $di);
+        imagefill($capa, 0, 0, imagecolorallocate($capa, 255, 255, 255));
+        imagealphablending($capa, true);
+        $m = min($sw, $sh);
+        imagecopyresampled($capa, $src, 0, 0, (int) (($sw - $m) / 2), (int) (($sh - $m) / 2), $di, $di, $m, $m);
+
+        /* Círculo con aro, borde suavizado, sobre fondo transparente. */
+        $hex = ltrim($hexAro, '#');
+        if (!preg_match('/^[0-9a-fA-F]{6}$/', $hex)) { $hex = 'FFFFFF'; }
+        $ar = hexdec(substr($hex, 0, 2)); $ag = hexdec(substr($hex, 2, 2)); $ab = hexdec(substr($hex, 4, 2));
+        $out = imagecreatetruecolor($d, $d);
+        imagealphablending($out, false);
+        imagesavealpha($out, true);
+        imagefill($out, 0, 0, imagecolorallocatealpha($out, 0, 0, 0, 127));
+        $r  = $d / 2; $ri = $di / 2;
+        for ($y = 0; $y < $d; $y++) {
+            for ($x = 0; $x < $d; $x++) {
+                $dist = sqrt(($x + 0.5 - $r) ** 2 + ($y + 0.5 - $r) ** 2);
+                $a = max(0.0, min(1.0, $r - $dist + 0.5));          /* borde de afuera */
+                if ($a <= 0) { continue; }
+                $t = max(0.0, min(1.0, $ri - $dist + 0.5));         /* 1 = dentro del aro */
+                if ($t > 0) {
+                    $cx = min($di - 1, max(0, $x - $aro)); $cy = min($di - 1, max(0, $y - $aro));
+                    $c  = imagecolorat($capa, $cx, $cy);
+                    $cr = (int) round((($c >> 16) & 0xFF) * $t + $ar * (1 - $t));
+                    $cg = (int) round((($c >> 8) & 0xFF) * $t + $ag * (1 - $t));
+                    $cb = (int) round(($c & 0xFF) * $t + $ab * (1 - $t));
+                } else {
+                    $cr = $ar; $cg = $ag; $cb = $ab;
+                }
+                imagesetpixel($out, $x, $y, imagecolorallocatealpha($out, $cr, $cg, $cb, 127 - (int) round(127 * $a)));
+            }
+        }
+        imagedestroy($capa);
+
+        imagealphablending($img, true);
+        imagecopy($img, $out, $caja['x'] + (int) (($caja['w'] - $d) / 2), $caja['y'] + (int) (($caja['h'] - $d) / 2), 0, 0, $d, $d);
+        imagedestroy($out);
+    }
+
+    /**
+     * Un escudo dentro de su caja, sin deformarlo y centrado. Si no tiene el
+     * fondo transparente («…_c.jpg»), dentro de un círculo. Sin archivo
      * (un rival al que aún no le subieron el escudo): un círculo con sus
      * iniciales, para que el cartel no quede cojo.
      */
@@ -370,6 +577,12 @@ if (!function_exists('convocatoria_imagen')) {
         }
         if ($src) {
             if (!imageistruecolor($src)) { imagepalettetotruecolor($src); }
+            /* Escudo sin fondo transparente («…_c.jpg»): dentro de un círculo. */
+            if (convocatoria_escudo_circular(basename((string) $ruta))) {
+                convocatoria_escudo_en_circulo($img, $src, $caja, $hexAro);
+                imagedestroy($src);
+                return;
+            }
             $sw = imagesx($src); $sh = imagesy($src);
             /* Un logo guardado con fondo blanco (sin transparencia) dejaría un
                cuadro blanco sobre el cartel: si las cuatro esquinas son blanco

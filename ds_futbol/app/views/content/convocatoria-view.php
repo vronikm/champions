@@ -164,7 +164,9 @@
 												<label class="btn btn-outline-primary btn-sm ds-escudo__btn mb-0" for="escudoArchivo" id="escudoSubir">
 													<i class="fas fa-upload" aria-hidden="true"></i><span class="ms-1" id="escudoSubirTexto">Subir</span></label>
 												<?php /* Sin «name»: no viaja con el formulario de la imagen. */ ?>
-												<input type="file" class="visually-hidden" id="escudoArchivo" accept="image/png" data-no-invalida>
+												<input type="file" class="visually-hidden" id="escudoArchivo" accept="image/png,image/jpeg,image/webp" data-no-invalida>
+												<button type="button" class="btn btn-link btn-sm ds-escudo__btn" id="escudoAjustar" aria-label="Ajustar el escudo en el círculo" title="Ajustar en el círculo" hidden>
+													<i class="fas fa-crop-simple" aria-hidden="true"></i></button>
 											<?php endif; ?>
 											<?php if ($escudoQuitar): ?>
 												<button type="button" class="btn btn-link btn-sm text-danger ds-escudo__btn" id="escudoQuitar" aria-label="Quitar el escudo del rival" title="Quitar el escudo" hidden>
@@ -403,6 +405,17 @@
 	.ds-escudo__marco { flex-shrink: 0; width: 3rem; height: 3rem; border-radius: .4rem; display: flex; align-items: center;
 		justify-content: center; background: var(--bs-body-bg); color: var(--bs-secondary-color); font-size: 1.3rem; overflow: hidden; }
 	.ds-escudo__marco img { max-width: 100%; max-height: 100%; object-fit: contain; }
+	/* Escudo sin fondo transparente: ya viene encuadrado (editor del círculo) y
+	   llena el círculo, con el aro, como en la imagen. */
+	.ds-escudo__marco.es-circulo { border-radius: 50%; background: #fff; border: 2px solid #D4A73C; }
+	.ds-escudo__marco.es-circulo img { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; }
+	.ds-escudo__btn.btn-link { min-width: 2.5rem; justify-content: center; }
+	/* En el celular, el texto a lo ancho y los botones debajo, alineados con él. */
+	@media (max-width: 575.98px) {
+		.ds-escudo { flex-wrap: wrap; row-gap: .35rem; }
+		.ds-escudo > .ds-escudo__texto { flex: 1 1 calc(100% - 3.65rem); }
+		.ds-escudo > .ds-escudo__texto + .ds-escudo__btn { margin-left: 3.65rem; }
+	}
 	.ds-escudo__texto { flex: 1; min-width: 0; }
 	.ds-escudo__btn { flex-shrink: 0; min-height: 2.5rem; display: inline-flex; align-items: center; }
 	.ds-escudo.is-cargando { opacity: .6; pointer-events: none; }
@@ -421,7 +434,25 @@
 <script src="<?php echo DS_HUB_URL; ?>ds_core/assets/vendor/overlayscrollbars/js/overlayscrollbars.browser.es6.min.js"></script>
 <script src="<?php echo DS_HUB_URL; ?>ds_core/assets/vendor/bootstrap5/js/bootstrap.bundle.min.js"></script>
 <script src="<?php echo DS_HUB_URL; ?>ds_core/assets/vendor/adminlte4/js/adminlte.min.js"></script>
+<?php if ($escudoSubir): ?>
+<?php /* Editor del escudo en el círculo (dist/js/escudo-circulo.js): a pantalla completa en el celular. */ ?>
+<div class="modal fade" id="modalEscudoAjuste" tabindex="-1" aria-labelledby="escudoAjusteTitulo" aria-hidden="true">
+	<div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-fullscreen-sm-down">
+		<div class="modal-content">
+			<div class="modal-header">
+				<h5 class="modal-title" id="escudoAjusteTitulo">Ajustar escudo</h5>
+				<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+			</div>
+			<div class="modal-body">
+				<p class="small text-body-secondary mb-3" id="escudoAjusteTexto"></p>
+				<div id="escudoAjusteHost"></div>
+			</div>
+		</div>
+	</div>
+</div>
+<?php endif; ?>
 <script src="<?php echo APP_URL; ?>app/views/dist/js/sweetalert2.all.min.js"></script>
+<script src="<?php echo ds_recurso('ds_futbol/app/views/dist/js/escudo-circulo.js'); ?>"></script>
 <?php if ($jugadores !== []): ?>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
@@ -727,8 +758,13 @@ document.addEventListener('DOMContentLoaded', function () {
 	|==================================================================
 	| Sale debajo del campo en cuanto hay un nombre. Si el rival ya tiene
 	| escudo se ve la miniatura; si no, en la imagen sale un círculo con
-	| sus iniciales. Al subirlo se guarda con el rival (y el rival en la
-	| lista si era nuevo); el servidor valida y recodifica el archivo.
+	| sus iniciales. PNG, JPG o WEBP:
+	|   - PNG con fondo transparente: se sube tal cual (sin círculo).
+	|   - Con fondo: se abre el editor (dist/js/escudo-circulo.js) para
+	|     encuadrarlo en el círculo y se sube con ese encuadre; el servidor
+	|     lo acota, lo recorta y lo guarda «…_c.jpg».
+	| Al subirlo se guarda con el rival (y el rival en la lista si era
+	| nuevo); el servidor valida y recodifica el archivo.
 	*/
 	var escudo = {
 		caja: document.getElementById('escudoRival'),
@@ -736,8 +772,11 @@ document.addEventListener('DOMContentLoaded', function () {
 		ayuda: document.getElementById('escudoAyuda'),
 		archivo: document.getElementById('escudoArchivo'),
 		subirTexto: document.getElementById('escudoSubirTexto'),
-		quitar: document.getElementById('escudoQuitar')
+		ajustar: document.getElementById('escudoAjustar'),
+		quitar: document.getElementById('escudoQuitar'),
+		modal: document.getElementById('modalEscudoAjuste')
 	};
+	var escudoEnCirculo = window.EscudoCirculo ? EscudoCirculo.enCirculo : function () { return false; };
 	function pintarEscudo() {
 		if (!escudo.caja) { return; }
 		var v = rival.input.value.trim();
@@ -745,12 +784,51 @@ document.addEventListener('DOMContentLoaded', function () {
 		if (escudo.caja.hidden) { return; }
 		var r = rivalExacto(v), url = r && r.escudo ? r.escudo : '';
 		escudo.caja.classList.toggle('tiene', !!url);
+		escudo.marco.classList.toggle('es-circulo', escudoEnCirculo(url));
 		escudo.marco.innerHTML = url ? '<img src="' + esc(url) + '" alt="Escudo de ' + esc(r.nombre) + '">'
 			: '<i class="fas fa-shield-halved" aria-hidden="true"></i>';
-		escudo.ayuda.textContent = url ? 'Sale en la imagen.'
-			: (escudo.archivo ? 'Sin escudo: salen sus iniciales. Súbalo en PNG con fondo transparente (hasta 4 MB).' : 'Sin escudo: salen sus iniciales.');
+		escudo.ayuda.textContent = url ? (escudoEnCirculo(url) ? 'Sale en la imagen dentro del círculo.' : 'Sale en la imagen.')
+			: (escudo.archivo ? 'Sin escudo: salen sus iniciales. Súbalo en PNG, JPG o WEBP (hasta 4 MB).' : 'Sin escudo: salen sus iniciales.');
 		if (escudo.subirTexto) { escudo.subirTexto.textContent = url ? 'Cambiar' : 'Subir'; }
+		if (escudo.ajustar) { escudo.ajustar.hidden = !escudoEnCirculo(url); }
 		if (escudo.quitar) { escudo.quitar.hidden = !url; }
+	}
+	/* Sube el escudo (con el encuadre del editor, si hay). Devuelve true o el texto del error. */
+	function subirEscudo(f, encuadre, nombre) {
+		var campos = { modulo_convocatoria: 'subir_escudo_rival', rival: nombre, torneo_id: rival.torneo, escudo: f };
+		if (encuadre) { Object.assign(campos, EscudoCirculo.campos(encuadre)); }
+		return postAjax(campos).then(function (r) {
+			if (!r.ok || !r.rival) { return r.texto || 'No se subió el escudo.'; }
+			var antes = rival.datos.find(function (x) { return x.id === r.rival.id; });
+			rival.datos = rival.datos.filter(function (x) { return x.id !== r.rival.id; });
+			rival.datos.unshift({ id: r.rival.id, nombre: r.rival.nombre, torneo: antes ? antes.torneo : true, escudo: r.rival.escudo });
+			/* El nombre como quedó guardado (puede variar en tildes o mayúsculas). */
+			if (normal(rival.input.value) === normal(r.rival.nombre)) { rival.input.value = r.rival.nombre; }
+			invalidar(); ayudaRival(); pintarChips(); pintarEscudo();
+			toast.fire({ icon: 'success', title: escudoEnCirculo(r.rival.escudo) ? 'Escudo guardado en el círculo.' : 'Escudo guardado.' });
+			return true;
+		}, function () { return 'No se subió el escudo. Revise la conexión.'; });
+	}
+	/* El editor va en un modal (a pantalla completa en el celular). */
+	var editorEsc = null, modalAjuste = escudo.modal ? bootstrap.Modal.getOrCreateInstance(escudo.modal) : null;
+	function abrirAjuste(f, img, reajuste, nombre) {
+		if (!modalAjuste) { return; }
+		if (editorEsc) { editorEsc.cerrar(); }
+		document.getElementById('escudoAjusteTexto').textContent = reajuste
+			? 'Agrándelo, redúzcalo o muévalo dentro del círculo. Así sale en la imagen.'
+			: 'Este escudo tiene fondo: en la imagen sale dentro del círculo. Agrándelo, redúzcalo o muévalo hasta que se vea bien.';
+		editorEsc = EscudoCirculo.editor(document.getElementById('escudoAjusteHost'), img, {
+			reajuste: reajuste,
+			alCancelar: function () { modalAjuste.hide(); },
+			alGuardar: function (enc) {
+				return subirEscudo(f, enc, nombre).then(function (r) { if (r === true) { modalAjuste.hide(); } return r; });
+			}
+		});
+		modalAjuste.show();
+	}
+	if (escudo.modal) {
+		escudo.modal.addEventListener('shown.bs.modal', function () { if (editorEsc) { editorEsc.enfocar(); } });
+		escudo.modal.addEventListener('hidden.bs.modal', function () { if (editorEsc) { editorEsc.cerrar(); editorEsc = null; } });
 	}
 	if (escudo.archivo) {
 		escudo.archivo.addEventListener('change', function () {
@@ -758,24 +836,28 @@ document.addEventListener('DOMContentLoaded', function () {
 			escudo.archivo.value = '';
 			var nombre = rival.input.value.replace(/\s+/g, ' ').trim();
 			if (!f || nombre.length < 2) { return; }
+			if (['image/png', 'image/jpeg', 'image/webp'].indexOf(f.type) < 0) { toast.fire({ icon: 'warning', title: 'El escudo debe ser una imagen PNG, JPG o WEBP.' }); return; }
 			if (f.size > 4 * 1024 * 1024) { toast.fire({ icon: 'warning', title: 'La imagen pesa más de 4 MB.' }); return; }
-			escudo.caja.classList.add('is-cargando');
-			escudo.ayuda.textContent = 'Subiendo…';
-			postAjax({ modulo_convocatoria: 'subir_escudo_rival', rival: nombre, torneo_id: rival.torneo, escudo: f })
-				.then(function (r) {
-					if (!r.ok || !r.rival) { throw new Error(r.texto || 'No se subió el escudo.'); }
-					var antes = rival.datos.find(function (x) { return x.id === r.rival.id; });
-					rival.datos = rival.datos.filter(function (x) { return x.id !== r.rival.id; });
-					rival.datos.unshift({ id: r.rival.id, nombre: r.rival.nombre, torneo: antes ? antes.torneo : true, escudo: r.rival.escudo });
-					/* El nombre como quedó guardado (puede variar en tildes o mayúsculas). */
-					if (normal(rival.input.value) === normal(r.rival.nombre)) { rival.input.value = r.rival.nombre; }
-					invalidar(); ayudaRival(); pintarChips();
-					toast.fire({ icon: 'success', title: 'Escudo guardado.' });
-				})
-				.catch(function (err) {
-					toast.fire({ icon: 'error', title: (err && err.message && err.message !== 'Failed to fetch') ? err.message : 'No se subió el escudo. Revise la conexión.' });
-				})
-				.finally(function () { escudo.caja.classList.remove('is-cargando'); pintarEscudo(); });
+			EscudoCirculo.cargar(f).then(function (img) {
+				if (f.type !== 'image/png' || !EscudoCirculo.esTransparente(img)) { abrirAjuste(f, img, false, nombre); return; }
+				escudo.caja.classList.add('is-cargando');
+				escudo.ayuda.textContent = 'Subiendo…';
+				subirEscudo(f, null, nombre).then(function (r) {
+					escudo.caja.classList.remove('is-cargando'); pintarEscudo();
+					if (r !== true) { toast.fire({ icon: 'error', title: r }); }
+				});
+			}, function () { toast.fire({ icon: 'error', title: 'No se pudo leer la imagen. Elija otra.' }); });
+		});
+	}
+	if (escudo.ajustar) {
+		escudo.ajustar.addEventListener('click', function () {
+			var r = rivalExacto(rival.input.value);
+			if (!r || !escudoEnCirculo(r.escudo)) { return; }
+			escudo.ajustar.disabled = true;
+			EscudoCirculo.desdeUrl(r.escudo).then(function (f) {
+				return EscudoCirculo.cargar(f).then(function (img) { abrirAjuste(f, img, true, r.nombre); });
+			}).catch(function () { toast.fire({ icon: 'error', title: 'No se pudo abrir el escudo guardado.' }); })
+			.then(function () { escudo.ajustar.disabled = false; });
 		});
 	}
 	if (escudo.quitar) {

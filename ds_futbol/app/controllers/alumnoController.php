@@ -698,7 +698,7 @@
 
 			$datos = $this->ejecutarConsulta("SELECT A.alumno_id, A.alumno_identificacion, A.alumno_primernombre, A.alumno_segundonombre,
 						A.alumno_apellidopaterno, A.alumno_apellidomaterno, A.alumno_fechanacimiento, A.alumno_estado, A.alumno_imagen,
-						A.alumno_posicionid, PJ.catalogo_descripcion AS posicion,
+						A.alumno_fechaingreso, A.alumno_posicionid, PJ.catalogo_descripcion AS posicion,
 						S.sede_nombre, TIMESTAMPDIFF(YEAR, A.alumno_fechanacimiento, CURDATE()) AS EDAD,
 						HA.horario_id, HA.horario_nombre, HA.horario_detalle
 					FROM sujeto_alumno A
@@ -729,6 +729,7 @@
 			   escapa una sola vez. Antes iban tal cual a la tabla. */
 			$h = static fn($v) => htmlspecialchars(html_entity_decode((string)$v, ENT_QUOTES | ENT_HTML5, 'UTF-8'), ENT_QUOTES, 'UTF-8');
 			$junta = static fn(...$p) => preg_replace('/\s+/', ' ', trim(implode(' ', $p)));
+			$hoy   = new \DateTime('today');   /* para «lleva N años» de cada alumno */
 
 			$tabla = "";
 			foreach ($datos as $al) {
@@ -747,6 +748,23 @@
 				$fnac    = (string)$al['alumno_fechanacimiento'];
 				$nacio   = ($fnac !== '' && !str_starts_with($fnac, '0000')) ? date('d/m/Y', strtotime($fnac)) : '';
 
+				/* Ingreso: la fecha y cuánto lleva en la escuela («2 años»,
+				   «5 meses»). Menos de un mes, «Nuevo». Ordena por la fecha. */
+				$fing     = substr((string)$al['alumno_fechaingreso'], 0, 10);
+				$ingCelda = '<span class="text-body-secondary">—</span>';
+				if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $fing) && !str_starts_with($fing, '0000')) {
+					$desde = new \DateTime($fing);
+					$dif   = $desde->diff($hoy);
+					$meses = $dif->invert ? -1 : $dif->y * 12 + $dif->m;
+					$lleva = match (true) {
+						$meses < 0   => '',
+						$meses === 0 => '<span class="ds-alumnos__lleva ds-alumnos__lleva--nuevo">Nuevo</span>',
+						$meses < 12  => '<span class="ds-alumnos__lleva">' . $meses . ($meses === 1 ? ' mes' : ' meses') . '</span>',
+						default      => '<span class="ds-alumnos__lleva">' . $dif->y . ($dif->y === 1 ? ' año' : ' años') . '</span>',
+					};
+					$ingCelda = '<span class="ds-alumnos__desde">Desde </span><span class="ds-alumnos__fecha">' . $desde->format('d/m/Y') . '</span>' . $lleva;
+				}
+
 				/* Sin posición o con una que ya no está en el catálogo: «No definido». */
 				$posCodigo = $al['posicion'] !== null ? (string)$al['alumno_posicionid'] : self::POSICION_NO_DEFINIDA;
 				$posTexto  = $al['posicion'] !== null ? (string)$al['posicion'] : 'No definido';
@@ -762,7 +780,9 @@
 					? '<a href="'.APP_URL.'asistenciaHorarioLista/'.(int)$al['horario_id'].'/" class="ds-alumnos__horario" title="'.$h($al['horario_detalle']).'"><i class="far fa-clock" aria-hidden="true"></i> '.$h($al['horario_nombre']).'</a>'
 					: '<a href="'.APP_URL.'asistenciaListHorario/" class="badge ds-alumnos__sin-horario" title="Asignarle un horario desde la lista de horarios"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i> Sin horario</a>';
 
-				$botones = '<a href="'.APP_URL.'alumnoProfile/'.$id.'/" class="btn btn-primary btn-sm ds-ficha__primario"><i class="fas fa-id-card me-1" aria-hidden="true"></i>Ver ficha</a>';
+				/* «Ver ficha» con el texto en un span: entre 992 y 1399 px queda
+				   el icono (futbol.css) y el nombre va en title y aria-label. */
+				$botones = '<a href="'.APP_URL.'alumnoProfile/'.$id.'/" class="btn btn-primary btn-sm ds-ficha__primario" title="Ver ficha" aria-label="Ver ficha de '.$h($nombre).'"><i class="fas fa-id-card me-1" aria-hidden="true"></i><span class="ds-alumnos__btn-texto">Ver ficha</span></a>';
 				if ($puedeEditar) {
 					$botones .= '<a href="'.APP_URL.'alumnoUpdate/'.$id.'/" class="btn btn-info btn-sm" title="Editar" aria-label="Editar a '.$h($nombre).'"><i class="fas fa-pen" aria-hidden="true"></i></a>';
 					/* Sin un formulario por fila: el botón lleva la acción y el id,
@@ -789,9 +809,10 @@
 							</div>
 						</td>
 						<td class="ds-ficha__dato ds-ficha__nowrap ds-alumnos__nac" data-etiqueta="Nacimiento" data-order="'.$h($fnac).'">'
-							.($nacio !== '' ? $nacio.' · <strong>'.(int)$al['EDAD'].' años</strong>' : '<span class="text-body-secondary">—</span>').'</td>
+							.($nacio !== '' ? '<span class="ds-alumnos__fecha">'.$nacio.'</span><strong class="ds-alumnos__lleva">'.(int)$al['EDAD'].' años</strong>' : '<span class="text-body-secondary">—</span>').'</td>
+						<td class="ds-ficha__dato ds-ficha__nowrap ds-alumnos__ing" data-etiqueta="Ingreso" data-order="'.$h($fing).'">'.$ingCelda.'</td>
 						<td class="ds-ficha__dato ds-col-opcional ds-alumnos__sede" data-etiqueta="Sede">'.$h($al['sede_nombre'] ?? '').'</td>
-						<td class="ds-ficha__dato ds-alumnos__pos'.($posCodigo === self::POSICION_NO_DEFINIDA ? ' ds-alumnos__pos--nd' : '').'" data-etiqueta="Posición">'.$posCelda.'</td>
+						<td class="ds-ficha__dato ds-col-opcional ds-alumnos__pos'.($posCodigo === self::POSICION_NO_DEFINIDA ? ' ds-alumnos__pos--nd' : '').'" data-etiqueta="Posición">'.$posCelda.'</td>
 						<td class="ds-ficha__dato ds-alumnos__hor" data-etiqueta="Horario" data-order="'.($conHorario ? '1 '.$h($al['horario_nombre']) : '0').'" data-search="'.($conHorario ? $h($al['horario_nombre']) : 'Sin horario').'">'.$horCelda.'</td>
 						<td class="ds-ficha__estado" data-order="'.($activo ? 'A' : 'I').'"><span class="badge '.($activo ? 'text-bg-success' : 'text-bg-secondary').'">'.($activo ? 'Activo' : 'Inactivo').'</span></td>
 						<td class="ds-tabla-acciones ds-ficha__acciones"><div class="ds-ficha__botones">'.$botones.'</div></td>

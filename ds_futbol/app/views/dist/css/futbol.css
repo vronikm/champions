@@ -1153,6 +1153,24 @@
 .ds-alumnos__horario i { color: var(--bs-secondary-color); margin-right: .15rem; }
 .ds-alumnos__horario:hover,
 .ds-alumnos__horario:focus-visible { text-decoration: underline; }
+/* Nacimiento e ingreso: la fecha y, debajo, la edad o cuánto lleva en la
+   escuela; «Nuevo» (menos de un mes) en verde. Dos líneas angostas dejan
+   sitio al nombre. En la ficha del teléfono, en la misma línea. */
+.ds-alumnos__nac .ds-alumnos__lleva,
+.ds-alumnos__ing .ds-alumnos__lleva { display: block; font-size: .8em; color: var(--bs-secondary-color); }
+.ds-alumnos__nac .ds-alumnos__lleva { color: var(--bs-body-color); }
+.ds-alumnos__ing .ds-alumnos__lleva--nuevo { color: var(--bs-success-text-emphasis); font-weight: 600; }
+.ds-alumnos__ing .ds-alumnos__desde { display: none; }
+/* Con la columna Ingreso la tabla ya no cabía en un portátil con el menú
+   abierto (faltaban 200 px a 1024 y 37 a 1280). Entre 992 y 1399 px «Ver
+   ficha» queda en icono y el horario puede ir en dos líneas; entre 992 y
+   1279, además, Sede y Posición se ocultan (.ds-col-opcional). */
+@media (min-width: 992px) and (max-width: 1399.98px) {
+    #alumnos-resultado .ds-alumnos__btn-texto { display: none; }
+    #alumnos-resultado .ds-ficha__primario i { margin-right: 0 !important; }
+    #alumnos-resultado .ds-alumnos__horario { white-space: normal; }
+    #alumnos-resultado .ds-ficha__meta { white-space: nowrap; }
+}
 .ds-alumnos__sin-horario {
     display: inline-flex;
     align-items: center;
@@ -1246,6 +1264,10 @@
         color: var(--bs-secondary-color);
     }
     #alumnos-resultado #example1 > tbody > tr > td.ds-alumnos__nac  { --ds-icono: "\f1fd"; }
+    #alumnos-resultado #example1 > tbody > tr > td.ds-alumnos__ing  { --ds-icono: "\f2f6"; }
+    #alumnos-resultado #example1 > tbody > tr > td.ds-alumnos__ing .ds-alumnos__desde { display: inline; color: var(--bs-secondary-color); }
+    #alumnos-resultado #example1 > tbody > tr > td:is(.ds-alumnos__nac, .ds-alumnos__ing) .ds-alumnos__lleva { display: inline; font-size: inherit; }
+    #alumnos-resultado #example1 > tbody > tr > td:is(.ds-alumnos__nac, .ds-alumnos__ing) .ds-alumnos__lleva::before { content: " · "; color: var(--bs-secondary-color); font-weight: normal; }
     #alumnos-resultado #example1 > tbody > tr > td.ds-alumnos__sede { --ds-icono: "\f3c5"; }
     #alumnos-resultado #example1 > tbody > tr > td.ds-alumnos__pos  { --ds-icono: "\f1e3"; }
     #alumnos-resultado #example1 > tbody > tr > td.ds-alumnos__pos--nd { display: none; }

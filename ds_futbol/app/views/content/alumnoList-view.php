@@ -213,8 +213,9 @@
 								<tr>
 									<th>Alumno</th>
 									<th>Nacimiento</th>
+									<th>Ingreso</th>
 									<th class="ds-col-opcional">Sede</th>
-									<th>Posición</th>
+									<th class="ds-col-opcional">Posición</th>
 									<th>Horario</th>
 									<th>Estado</th>
 									<th class="text-end"><span class="visually-hidden">Acciones</span></th>
@@ -280,8 +281,8 @@
 			lengthMenu: [LARGOS, [10, 25, 50, 100, 'Todos']],
 			order: [[0, 'asc']],               /* por apellido (data-order) */
 			columnDefs: [
-				{ targets: 1, type: 'string' },  /* data-order: fecha ISO */
-				{ targets: 6, orderable: false, searchable: false }   /* acciones */
+				{ targets: [1, 2], type: 'string' },  /* nacimiento e ingreso: data-order, fecha ISO */
+				{ targets: 7, orderable: false, searchable: false }   /* acciones */
 			],
 			layout: {
 				topStart: barra ? ['pageLength', barra] : 'pageLength',

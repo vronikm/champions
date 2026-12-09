@@ -210,7 +210,7 @@ class insightsController
             if (!insights_vista_visible((string) $f['menu_vista'])) { continue; }
             $activo = ($f['menu_vista'] === $vistaActual) ? ' active' : '';
             $html .= '<li class="nav-item">'
-                   . '<a href="' . APP_URL . $f['menu_vista'] . '/" class="nav-link' . $activo . '">'
+                   . '<a href="' . insights_url((string) $f['menu_vista']) . '" class="nav-link' . $activo . '">'
                    . '<i class="nav-icon ' . htmlspecialchars((string) $f['menu_icono'], ENT_QUOTES, 'UTF-8') . '"></i>'
                    . '<p>' . htmlspecialchars((string) $f['menu_nombre'], ENT_QUOTES, 'UTF-8') . '</p>'
                    . '</a></li>';
@@ -1639,7 +1639,11 @@ class insightsController
                     SUM(alumno_estado = 'A') siguen,
                     TIMESTAMPDIFF(MONTH, MIN(alumno_fechaingreso), CURDATE()) meses
                FROM sujeto_alumno
-              WHERE alumno_fechaingreso >= :d"
+              WHERE alumno_fechaingreso >= :d
+                /* Una fecha de ingreso futura es un error de digitación
+                   (adfpl: 2027-06 en un alumno registrado en 2026-04): salía
+                   como un mes más, con exposición negativa. No cuenta. */
+                AND alumno_fechaingreso <= CURDATE()"
              . $this->sede('alumno_sedeid') . "
               GROUP BY cohorte ORDER BY cohorte",
             [':d' => $desde]);
@@ -3424,7 +3428,7 @@ class insightsController
                 'categoria'=> 'Fútbol',
                 'icono'    => 'fas fa-users',
                 'vista'    => 'basketball',
-                'url'      => APP_URL . 'basketball/',
+                'url'      => insights_url('basketball'),
                 'externo'  => false,
             ],
             'asistencia' => [
@@ -3433,7 +3437,7 @@ class insightsController
                 'categoria'=> 'Fútbol',
                 'icono'    => 'fas fa-clipboard-check',
                 'vista'    => 'basketball',
-                'url'      => APP_URL . 'basketball/',
+                'url'      => insights_url('basketball'),
                 'externo'  => false,
             ],
             'ocupacion' => [

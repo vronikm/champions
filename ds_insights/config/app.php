@@ -134,6 +134,25 @@ const INSIGHTS_VISTA_MODULO = [
     'league'     => 'league',
 ];
 
+/*
+| La dirección de una vista cuando no es su nombre interno (2026-12-09).
+| El módulo de Fútbol se llama «basketball» en la base (menús, permisos,
+| módulos del rol): renombrarlo ahí obligaría a migrar permisos en los cuatro
+| clubes. Lo que ve el usuario sí debe decir «futbol». Por eso la vista sigue
+| siendo «basketball» por dentro y aquí se le da su dirección pública; el
+| front controller traduce /futbol/ a la vista y manda /basketball/ (enlaces
+| guardados) a /futbol/.
+*/
+const INSIGHTS_VISTA_URL = [
+    'basketball' => 'futbol',
+];
+
+/** La dirección de una vista de Insights, con la barra final. */
+function insights_url(string $vista): string
+{
+    return APP_URL . (INSIGHTS_VISTA_URL[$vista] ?? $vista) . '/';
+}
+
 /** ¿La vista es de un módulo que el rol ve? (El permiso de la vista se comprueba aparte.) */
 function insights_vista_visible(string $vista): bool
 {

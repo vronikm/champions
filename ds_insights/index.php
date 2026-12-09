@@ -27,6 +27,21 @@ $listaBlanca = require __DIR__ . "/config/vistas.php";
 $url   = isset($_GET['views']) ? explode('/', $_GET['views']) : ['dashboard'];
 $vista = $url[0] !== '' ? $url[0] : 'dashboard';
 
+/*----------  Direcciones públicas (INSIGHTS_VISTA_URL)  ----------*/
+/* /futbol/ es la vista «basketball». La dirección vieja, /basketball/,
+   redirige a la nueva con los mismos filtros para no romper enlaces ni
+   favoritos guardados. */
+$vistaPorUrl = array_flip(INSIGHTS_VISTA_URL);
+if (isset(INSIGHTS_VISTA_URL[$vista])) {
+    $qs = $_GET;
+    unset($qs['views']);
+    header("Location: " . insights_url($vista) . ($qs ? '?' . http_build_query($qs) : ''), true, 301);
+    exit();
+}
+if (isset($vistaPorUrl[$vista])) {
+    $vista = $vistaPorUrl[$vista];
+}
+
 /*----------  Nivel 0: sesion activa  ----------*/
 if (!usuario_autenticado()) {
     header("Location: " . DS_FUTBOL_URL . "login/");
